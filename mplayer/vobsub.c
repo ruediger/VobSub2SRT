@@ -32,13 +32,9 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
-//#include "config.h"
-#define CONFIG_UNRAR_EXEC 1 // moved from config.h
-//#include "mpcommon.h"
 #include "vobsub.h"
 #include "spudec.h"
 #include "mp_msg.h"
-#include "unrar_exec.h"
 
 // Record the original -vobsubid set by commandline, since vobsub_id will be
 // overridden if slang match any of vobsub streams.
@@ -47,197 +43,14 @@ static int vobsubid = -2;
 int vobsub_id = 0; // moved from mpcommon.h/mplayer.c
 
 /**********************************************************************
- * RAR stream handling
- * The RAR file must have the same basename as the file to open
- **********************************************************************/
-#ifdef CONFIG_UNRAR_EXEC
-typedef struct {
-    FILE *file;
-    unsigned char *data;
-    unsigned long size;
-    unsigned long pos;
-} rar_stream_t;
+ * VobSub2SRT does not support RAR-backed subtitle streams.
+ * The old unRAR handling code has been removed for simplicity
+ * and to reduce maintenance/memory-safety risk.
+ * -C
+**********************************************************************/
+typedef FILE sub_stream_t;
 
-static rar_stream_t *rar_open(const char *const filename,
-                              const char *const mode)
-{
-    rar_stream_t *stream;
-    /* unrar_exec can only read */
-    if (strcmp("r", mode) && strcmp("rb", mode)) {
-        errno = EINVAL;
-        return NULL;
-    }
-    stream = malloc(sizeof(rar_stream_t));
-    if (stream == NULL)
-        return NULL;
-    /* first try normal access */
-    stream->file = fopen(filename, mode);
-    if (stream->file == NULL) {
-        char *rar_filename;
-        const char *p;
-        int rc;
-        /* Guess the RAR archive filename */
-        rar_filename = NULL;
-        p = strrchr(filename, '.');
-        if (p) {
-            ptrdiff_t l = p - filename;
-            rar_filename = malloc(l + 5);
-            if (rar_filename == NULL) {
-                free(stream);
-                return NULL;
-            }
-            strncpy(rar_filename, filename, l);
-            strcpy(rar_filename + l, ".rar");
-        } else {
-            rar_filename = malloc(strlen(filename) + 5);
-            if (rar_filename == NULL) {
-                free(stream);
-                return NULL;
-            }
-            strcpy(rar_filename, filename);
-            strcat(rar_filename, ".rar");
-        }
-        /* get rid of the path if there is any */
-        if ((p = strrchr(filename, '/')) == NULL) {
-            p = filename;
-        } else {
-            p++;
-        }
-        rc = unrar_exec_get(&stream->data, &stream->size, p, rar_filename);
-        if (!rc) {
-            /* There is no matching filename in the archive. However, sometimes
-             * the files we are looking for have been given arbitrary names in the archive.
-             * Let's look for a file with an exact match in the extension only. */
-            int i, num_files, name_len;
-            ArchiveList_struct *list, *lp;
-            num_files = unrar_exec_list(rar_filename, &list);
-            if (num_files > 0) {
-                char *demanded_ext;
-                demanded_ext = strrchr (p, '.');
-                if (demanded_ext) {
-                    int demanded_ext_len = strlen (demanded_ext);
-                    for (i = 0, lp = list; i < num_files; i++, lp = lp->next) {
-                        name_len = strlen (lp->item.Name);
-                        if (name_len >= demanded_ext_len && !strcasecmp (lp->item.Name + name_len - demanded_ext_len, demanded_ext)) {
-                            rc = unrar_exec_get(&stream->data, &stream->size,
-                                                lp->item.Name, rar_filename);
-                            if (rc)
-                                break;
-                        }
-                    }
-                }
-                unrar_exec_freelist(list);
-            }
-            if (!rc) {
-                free(rar_filename);
-                free(stream);
-                return NULL;
-            }
-        }
-
-        free(rar_filename);
-        stream->pos = 0;
-    }
-    return stream;
-}
-
-static int rar_close(rar_stream_t *stream)
-{
-    if (stream->file)
-        return fclose(stream->file);
-    free(stream->data);
-    return 0;
-}
-
-static int rar_eof(rar_stream_t *stream)
-{
-    if (stream->file)
-        return feof(stream->file);
-    return stream->pos >= stream->size;
-}
-
-static long rar_tell(rar_stream_t *stream)
-{
-    if (stream->file)
-        return ftell(stream->file);
-    return stream->pos;
-}
-
-static int rar_seek(rar_stream_t *stream, long offset, int whence)
-{
-    if (stream->file)
-        return fseek(stream->file, offset, whence);
-    switch (whence) {
-    case SEEK_SET:
-        if (offset < 0) {
-            errno = EINVAL;
-            return -1;
-        }
-        stream->pos = offset;
-        break;
-    case SEEK_CUR:
-        if (offset < 0 && stream->pos < (unsigned long) -offset) {
-            errno = EINVAL;
-            return -1;
-        }
-        stream->pos += offset;
-        break;
-    case SEEK_END:
-        if (offset < 0 && stream->size < (unsigned long) -offset) {
-            errno = EINVAL;
-            return -1;
-        }
-        stream->pos = stream->size + offset;
-        break;
-    default:
-        errno = EINVAL;
-        return -1;
-    }
-    return 0;
-}
-
-static int rar_getc(rar_stream_t *stream)
-{
-    if (stream->file)
-        return getc(stream->file);
-    if (rar_eof(stream))
-        return EOF;
-    return stream->data[stream->pos++];
-}
-
-static size_t rar_read(void *ptr, size_t size, size_t nmemb,
-                       rar_stream_t *stream)
-{
-    size_t res;
-    unsigned long remain;
-    if (stream->file)
-        return fread(ptr, size, nmemb, stream->file);
-    if (rar_eof(stream))
-        return 0;
-    res = size * nmemb;
-    remain = stream->size - stream->pos;
-    if (res > remain)
-        res = remain / size * size;
-    memcpy(ptr, stream->data + stream->pos, res);
-    stream->pos += res;
-    res /= size;
-    return res;
-}
-
-#else
-typedef FILE rar_stream_t;
-#define rar_open        fopen
-#define rar_close       fclose
-#define rar_eof         feof
-#define rar_tell        ftell
-#define rar_seek        fseek
-#define rar_getc        getc
-#define rar_read        fread
-#endif
-
-/**********************************************************************/
-
-static ssize_t vobsub_getline(char **lineptr, size_t *n, rar_stream_t *stream)
+static ssize_t vobsub_getline(char **lineptr, size_t *n, sub_stream_t *stream)
 {
     size_t res = 0;
     int c;
@@ -246,8 +59,9 @@ static ssize_t vobsub_getline(char **lineptr, size_t *n, rar_stream_t *stream)
         if (*lineptr)
             *n = 4096;
     } else if (*n == 0) {
-        char *tmp = realloc(*lineptr, 4096);
+        char *tmp = malloc(4096);
         if (tmp) {
+            free(*lineptr);
             *lineptr = tmp;
             *n = 4096;
         }
@@ -255,11 +69,12 @@ static ssize_t vobsub_getline(char **lineptr, size_t *n, rar_stream_t *stream)
     if (*lineptr == NULL || *n == 0)
         return -1;
 
-    for (c = rar_getc(stream); c != EOF; c = rar_getc(stream)) {
+    for (c = getc(stream); c != EOF; c = getc(stream)) {
         if (res + 1 >= *n) {
             char *tmp = realloc(*lineptr, *n * 2);
             if (tmp == NULL)
                 return -1;
+            free(*lineptr);
             *lineptr = tmp;
             *n *= 2;
         }
@@ -274,13 +89,12 @@ static ssize_t vobsub_getline(char **lineptr, size_t *n, rar_stream_t *stream)
     (*lineptr)[res] = 0;
     return res;
 }
-
-/**********************************************************************
+/***********************************************************************
  * MPEG parsing
  **********************************************************************/
 
 typedef struct {
-    rar_stream_t *stream;
+    sub_stream_t *stream;
     unsigned int pts;
     int aid;
     unsigned char *packet;
@@ -302,7 +116,7 @@ static mpeg_t *mpeg_open(const char *filename)
         res->packet_reserve = 0;
         res->padding_was_here = 1;
         res->merge          = 0;
-        res->stream         = rar_open(filename, "rb");
+        res->stream         = fopen(filename, "rb");
         err = res->stream == NULL;
         if (err)
             perror("fopen Vobsub file failed");
@@ -317,18 +131,18 @@ static void mpeg_free(mpeg_t *mpeg)
     if (mpeg->packet)
         free(mpeg->packet);
     if (mpeg->stream)
-        rar_close(mpeg->stream);
+        fclose(mpeg->stream);
     free(mpeg);
 }
 
 static int mpeg_eof(mpeg_t *mpeg)
 {
-    return rar_eof(mpeg->stream);
+    return feof(mpeg->stream);
 }
 
 static off_t mpeg_tell(mpeg_t *mpeg)
 {
-    return rar_tell(mpeg->stream);
+    return ftell(mpeg->stream);
 }
 
 static int mpeg_run(mpeg_t *mpeg)
@@ -341,10 +155,10 @@ static int mpeg_run(mpeg_t *mpeg)
 
     mpeg->aid = -1;
     mpeg->packet_size = 0;
-    if (rar_read(buf, 4, 1, mpeg->stream) != 1)
+    if (fread(buf, 4, 1, mpeg->stream) != 1)
         return -1;
     while (memcmp(buf, wanted, sizeof(wanted)) != 0) {
-        c = rar_getc(mpeg->stream);
+        c = getc(mpeg->stream);
         if (c < 0)
             return -1;
         memmove(buf, buf + 1, 3);
@@ -354,7 +168,7 @@ static int mpeg_run(mpeg_t *mpeg)
     case 0xb9:                  /* System End Code */
         break;
     case 0xba:                  /* Packet start code */
-        c = rar_getc(mpeg->stream);
+        c = getc(mpeg->stream);
         if (c < 0)
             return -1;
         if ((c & 0xc0) == 0x40)
@@ -366,29 +180,29 @@ static int mpeg_run(mpeg_t *mpeg)
             return -1;
         }
         if (version == 4) {
-            if (rar_seek(mpeg->stream, 9, SEEK_CUR))
-                return -1;
-        } else if (version == 2) {
-            if (rar_seek(mpeg->stream, 7, SEEK_CUR))
-                return -1;
-        } else
-            abort();
-        if (!mpeg->padding_was_here)
-            mpeg->merge = 1;
-        break;
+            if (fseek(mpeg->stream, 9, SEEK_CUR))
+	    return -1;
+    } else if (version == 2) {
+	if (fseek(mpeg->stream, 7, SEEK_CUR))
+	    return -1;
+    } else
+	abort();
+    if (!mpeg->padding_was_here)
+	mpeg->merge = 1;
+    break;
     case 0xbd:                  /* packet */
-        if (rar_read(buf, 2, 1, mpeg->stream) != 1)
+        if (fread(buf, 2, 1, mpeg->stream) != 1)
             return -1;
         mpeg->padding_was_here = 0;
         len = buf[0] << 8 | buf[1];
         idx = mpeg_tell(mpeg);
-        c = rar_getc(mpeg->stream);
+        c = getc(mpeg->stream);
         if (c < 0)
             return -1;
         if ((c & 0xC0) == 0x40) { /* skip STD scale & size */
-            if (rar_getc(mpeg->stream) < 0)
+            if (getc(mpeg->stream) < 0)
                 return -1;
-            c = rar_getc(mpeg->stream);
+            c = getc(mpeg->stream);
             if (c < 0)
                 return -1;
         }
@@ -400,11 +214,11 @@ static int mpeg_run(mpeg_t *mpeg)
             abort();
         } else if ((c & 0xc0) == 0x80) { /* System-2 (.VOB) stream */
             unsigned int pts_flags, hdrlen, dataidx;
-            c = rar_getc(mpeg->stream);
+            c = getc(mpeg->stream);
             if (c < 0)
                 return -1;
             pts_flags = c;
-            c = rar_getc(mpeg->stream);
+            c = getc(mpeg->stream);
             if (c < 0)
                 return -1;
             hdrlen = c;
@@ -415,7 +229,7 @@ static int mpeg_run(mpeg_t *mpeg)
                 return -1;
             }
             if ((pts_flags & 0xc0) == 0x80) {
-                if (rar_read(buf, 5, 1, mpeg->stream) != 1)
+                if (fread(buf, 5, 1, mpeg->stream) != 1)
                     return -1;
                 if (!(((buf[0] & 0xf0) == 0x20) && (buf[0] & 1) && (buf[2] & 1) &&  (buf[4] & 1))) {
                     mp_msg(MSGT_VOBSUB, MSGL_ERR, "vobsub PTS error: 0x%02x %02x%02x %02x%02x \n",
@@ -428,8 +242,8 @@ static int mpeg_run(mpeg_t *mpeg)
                 /* what's this? */
                 /* abort(); */
             }
-            rar_seek(mpeg->stream, dataidx, SEEK_SET);
-            mpeg->aid = rar_getc(mpeg->stream);
+            fseek(mpeg->stream, dataidx, SEEK_SET);
+            mpeg->aid = getc(mpeg->stream);
             if (mpeg->aid < 0) {
                 mp_msg(MSGT_VOBSUB, MSGL_ERR, "Bogus aid %d\n", mpeg->aid);
                 return -1;
@@ -448,7 +262,7 @@ static int mpeg_run(mpeg_t *mpeg)
                 mpeg->packet_size = 0;
                 return -1;
             }
-            if (rar_read(mpeg->packet, mpeg->packet_size, 1, mpeg->stream) != 1) {
+            if (fread(mpeg->packet, mpeg->packet_size, 1, mpeg->stream) != 1) {
                 mp_msg(MSGT_VOBSUB, MSGL_ERR, "fread failure");
                 mpeg->packet_size = 0;
                 return -1;
@@ -457,20 +271,20 @@ static int mpeg_run(mpeg_t *mpeg)
         }
         break;
     case 0xbe:                  /* Padding */
-        if (rar_read(buf, 2, 1, mpeg->stream) != 1)
+        if (fread(buf, 2, 1, mpeg->stream) != 1)
             return -1;
         len = buf[0] << 8 | buf[1];
-        if (len > 0 && rar_seek(mpeg->stream, len, SEEK_CUR))
+        if (len > 0 && fseek(mpeg->stream, len, SEEK_CUR))
             return -1;
         mpeg->padding_was_here = 1;
         break;
     default:
         if (0xc0 <= buf[3] && buf[3] < 0xf0) {
             /* MPEG audio or video */
-            if (rar_read(buf, 2, 1, mpeg->stream) != 1)
+            if (fread(buf, 2, 1, mpeg->stream) != 1)
                 return -1;
             len = buf[0] << 8 | buf[1];
-            if (len > 0 && rar_seek(mpeg->stream, len, SEEK_CUR))
+            if (len > 0 && fseek(mpeg->stream, len, SEEK_CUR))
                 return -1;
         } else {
             mp_msg(MSGT_VOBSUB, MSGL_ERR, "unknown header 0x%02X%02X%02X%02X\n",
@@ -530,6 +344,8 @@ static void packet_queue_destroy(packet_queue_t *queue)
             packet_destroy(queue->packets + queue->packets_size);
         free(queue->packets);
     }
+    if (queue->id)
+        free(queue->id);
     return;
 }
 
@@ -642,6 +458,7 @@ static int vobsub_add_id(vobsub_t *vob, const char *id, size_t idlen,
         vob->spu_streams[index].id = malloc(idlen + 1);
         if (vob->spu_streams[index].id == NULL) {
             mp_msg(MSGT_VOBSUB, MSGL_FATAL, "vobsub_add_id: malloc failure");
+	    free(vob->spu_streams[index].id);
             return -1;
         }
         vob->spu_streams[index].id[idlen] = 0;
@@ -820,7 +637,7 @@ static int vobsub_set_lang(const char *line)
     return 0;
 }
 
-static int vobsub_parse_one_line(vobsub_t *vob, rar_stream_t *fd,
+static int vobsub_parse_one_line(vobsub_t *vob, sub_stream_t *fd,
                                  unsigned char **extradata,
                                  unsigned int *extradata_len)
 {
@@ -871,7 +688,7 @@ static int vobsub_parse_one_line(vobsub_t *vob, rar_stream_t *fd,
         break;
     } while (1);
     if (line)
-      free(line);
+        free(line);
     return res;
 }
 
@@ -881,7 +698,7 @@ int vobsub_parse_ifo(void* this, const char *const name, unsigned int *palette,
 {
     vobsub_t *vob = this;
     int res = -1;
-    rar_stream_t *fd = rar_open(name, "rb");
+    sub_stream_t *fd = fopen(name, "rb");
     if (fd == NULL) {
         //if (force)
             //mp_msg(MSGT_VOBSUB, MSGL_WARN, "VobSub: Can't open IFO file\n");
@@ -889,7 +706,7 @@ int vobsub_parse_ifo(void* this, const char *const name, unsigned int *palette,
         // parse IFO header
         unsigned char block[0x800];
         const char *const ifo_magic = "DVDVIDEO-VTS";
-        if (rar_read(block, sizeof(block), 1, fd) != 1) {
+        if (fread(block, sizeof(block), 1, fd) != 1) {
             if (force)
                 mp_msg(MSGT_VOBSUB, MSGL_ERR, "VobSub: Can't read IFO header\n");
         } else if (memcmp(block, ifo_magic, strlen(ifo_magic) + 1))
@@ -924,8 +741,8 @@ int vobsub_parse_ifo(void* this, const char *const name, unsigned int *palette,
                 langid[1] = tmp[1];
                 langid[2] = 0;
             }
-            if (rar_seek(fd, pgci_sector * sizeof(block), SEEK_SET)
-                || rar_read(block, sizeof(block), 1, fd) != 1)
+            if (fseek(fd, pgci_sector * sizeof(block), SEEK_SET)
+                || fread(block, sizeof(block), 1, fd) != 1)
                 mp_msg(MSGT_VOBSUB, MSGL_ERR, "VobSub: Can't read IFO PGCI\n");
             else {
                 unsigned long idx;
@@ -940,7 +757,7 @@ int vobsub_parse_ifo(void* this, const char *const name, unsigned int *palette,
                 res = 0;
             }
         }
-        rar_close(fd);
+        fclose(fd);
     }
     return res;
 }
@@ -959,7 +776,7 @@ void *vobsub_open(const char *const name, const char *const ifo,
         char *buf;
         buf = malloc(strlen(name) + 5);
         if (buf) {
-            rar_stream_t *fd;
+            sub_stream_t *fd;
             mpeg_t *mpg;
             /* read in the info file */
             if (!ifo) {
@@ -971,22 +788,30 @@ void *vobsub_open(const char *const name, const char *const ifo,
             /* read in the index */
             strcpy(buf, name);
             strcat(buf, ".idx");
-            fd = rar_open(buf, "rb");
+            fd = fopen(buf, "rb");
             if (fd == NULL) {
                 if (force)
                     mp_msg(MSGT_VOBSUB, MSGL_ERR, "VobSub: Can't open IDX file\n");
                 else {
                     free(buf);
+		    free(vob);
+                    if (spu && *spu) {
+                        spudec_free(*spu);
+                        *spu = NULL;
+			vob = NULL;
+                    }
                     free(vob);
                     return NULL;
                 }
             } else {
                 while (vobsub_parse_one_line(vob, fd, &extradata, &extradata_len) >= 0)
-                    /* NOOP */ ;
-                rar_close(fd);
+		    /* NO-OP */;
+                fclose(fd);
             }
             if (spu)
-                *spu = spudec_new_scaled(vob->palette, vob->orig_frame_width, vob->orig_frame_height, extradata, extradata_len, y_threshold);
+                *spu = spudec_new_scaled(vob->palette, vob->orig_frame_width,
+					 vob->orig_frame_height, extradata, extradata_len,
+					 y_threshold);
             if (extradata)
                 free(extradata);
 
@@ -999,6 +824,11 @@ void *vobsub_open(const char *const name, const char *const ifo,
                     mp_msg(MSGT_VOBSUB, MSGL_ERR, "VobSub: Can't open SUB file\n");
                 else {
                     free(buf);
+                    if (spu && *spu) {
+                        spudec_free(*spu);
+                        *spu = NULL;
+			vob = NULL;
+                    }
                     free(vob);
                     return NULL;
                 }
@@ -1057,7 +887,7 @@ void *vobsub_open(const char *const name, const char *const ifo,
                 vob->spu_streams_current = vob->spu_streams_size;
                 while (vob->spu_streams_current-- > 0) {
                     vob->spu_streams[vob->spu_streams_current].current_index = 0;
-                    if (vobsubid == vob->spu_streams_current ||
+                    if (vobsubid == (int)vob->spu_streams_current ||
                         vob->spu_streams[vob->spu_streams_current].packets_size > 0)
                         ++vob->spu_valid_streams_size;
                 }
@@ -1095,11 +925,11 @@ char *vobsub_get_id(void *vobhandle, unsigned int index)
 int vobsub_get_id_by_index(void *vobhandle, unsigned int index)
 {
     vobsub_t *vob = vobhandle;
-    int i, j;
+    unsigned int i, j;
     if (vob == NULL)
         return -1;
     for (i = 0, j = 0; i < vob->spu_streams_size; ++i)
-        if (i == vobsubid || vob->spu_streams[i].packets_size > 0) {
+        if ((int)i == vobsubid || vob->spu_streams[i].packets_size > 0) {
             if (j == index)
                 return i;
             ++j;
@@ -1111,7 +941,7 @@ int vobsub_get_index_by_id(void *vobhandle, int id)
 {
     vobsub_t *vob = vobhandle;
     int i, j;
-    if (vob == NULL || id < 0 || id >= vob->spu_streams_size)
+    if (vob == NULL || id < 0 || (unsigned int)id >= vob->spu_streams_size)
         return -1;
     if (id != vobsubid && !vob->spu_streams[id].packets_size)
         return -1;
@@ -1123,7 +953,7 @@ int vobsub_get_index_by_id(void *vobhandle, int id)
 
 int vobsub_set_from_lang(void *vobhandle, char const *lang)
 {
-    int i;
+    unsigned int i;
     vobsub_t *vob= vobhandle;
     while (lang && strlen(lang) >= 2) {
         for (i = 0; i < vob->spu_streams_size; i++)
@@ -1149,7 +979,7 @@ static void vobsub_queue_reseek(packet_queue_t *queue, unsigned int pts100)
         && (queue->packets[queue->current_index].pts100 == UINT_MAX
             ||  queue->packets[queue->current_index].pts100 > pts100)) {
       // possible pts seek previous, try to check it.
-      int i = 1;
+      unsigned int i = 1;
       while (queue->current_index >= i
              && queue->packets[queue->current_index-i].pts100 == UINT_MAX)
           ++i;
@@ -1238,220 +1068,3 @@ void vobsub_reset(void *vobhandle)
             vob->spu_streams[n].current_index = 0;
     }
 }
-
-#if 0 // R: no output needed
-/**********************************************************************
- * Vobsub output
- **********************************************************************/
-
-typedef struct {
-    FILE *fsub;
-    FILE *fidx;
-    unsigned int aid;
-} vobsub_out_t;
-
-static void create_idx(vobsub_out_t *me, const unsigned int *palette,
-                       unsigned int orig_width, unsigned int orig_height)
-{
-    int i;
-    fprintf(me->fidx,
-            "# VobSub index file, v7 (do not modify this line!)\n"
-            "#\n"
-            "# Generated by %s\n"
-            "# See <URL:http://www.mplayerhq.hu/> for more information about MPlayer\n"
-            "# See <URL:http://wiki.multimedia.cx/index.php?title=VOBsub> for more information about Vobsub\n"
-            "#\n"
-            "size: %ux%u\n",
-            mplayer_version, orig_width, orig_height);
-    if (palette) {
-        fputs("palette:", me->fidx);
-        for (i = 0; i < 16; ++i) {
-            const double y =  palette[i] >> 16 & 0xff,
-                         u = (palette[i] >>  8 & 0xff) - 128.0,
-                         v = (palette[i]       & 0xff) - 128.0;
-            if (i)
-                putc(',', me->fidx);
-            fprintf(me->fidx, " %02x%02x%02x",
-                    av_clip_uint8(y + 1.4022 * u),
-                    av_clip_uint8(y - 0.3456 * u - 0.7145 * v),
-                    av_clip_uint8(y + 1.7710 * v));
-        }
-        putc('\n', me->fidx);
-    }
-
-    fprintf(me->fidx, "# ON: displays only forced subtitles, OFF: shows everything\n"
-            "forced subs: OFF\n");
-}
-
-void *vobsub_out_open(const char *basename, const unsigned int *palette,
-                      unsigned int orig_width, unsigned int orig_height,
-                      const char *id, unsigned int index)
-{
-    vobsub_out_t *result = NULL;
-    char *filename;
-    filename = malloc(strlen(basename) + 5);
-    if (filename) {
-        result = malloc(sizeof(vobsub_out_t));
-        if (result) {
-            result->aid = index;
-            strcpy(filename, basename);
-            strcat(filename, ".sub");
-            result->fsub = fopen(filename, "ab");
-            if (result->fsub == NULL)
-                perror("Error: vobsub_out_open subtitle file open failed");
-            strcpy(filename, basename);
-            strcat(filename, ".idx");
-            result->fidx = fopen(filename, "ab");
-            if (result->fidx) {
-                if (ftell(result->fidx) == 0) {
-                    create_idx(result, palette, orig_width, orig_height);
-                    /* Make the selected language the default language */
-                    fprintf(result->fidx, "\n# Language index in use\nlangidx: %u\n", index);
-                }
-                fprintf(result->fidx, "\nid: %s, index: %u\n", id ? id : "xx", index);
-                /* So that we can check the file now */
-                fflush(result->fidx);
-            } else
-                perror("Error: vobsub_out_open index file open failed");
-            free(filename);
-        }
-    }
-    return result;
-}
-
-void vobsub_out_close(void *me)
-{
-    vobsub_out_t *vob = me;
-    if (vob->fidx)
-        fclose(vob->fidx);
-    if (vob->fsub)
-        fclose(vob->fsub);
-    free(vob);
-}
-
-void vobsub_out_output(void *me, const unsigned char *packet,
-                       int len, double pts)
-{
-    static double last_pts;
-    static int last_pts_set = 0;
-    vobsub_out_t *vob = me;
-    if (vob->fsub) {
-        /*  Windows' Vobsub require that every packet is exactly 2kB long */
-        unsigned char buffer[2048];
-        unsigned char *p;
-        int remain = 2048;
-        /* Do not output twice a line with the same timestamp, this
-           breaks Windows' Vobsub */
-        if (vob->fidx && (!last_pts_set || last_pts != pts)) {
-            static unsigned int last_h = 9999, last_m = 9999, last_s = 9999, last_ms = 9999;
-            unsigned int h, m, ms;
-            double s;
-            s = pts;
-            h = s / 3600;
-            s -= h * 3600;
-            m = s / 60;
-            s -= m * 60;
-            ms = (s - (unsigned int) s) * 1000;
-            if (ms >= 1000)     /* prevent overflows or bad float stuff */
-                ms = 0;
-            if (h != last_h || m != last_m || (unsigned int) s != last_s || ms != last_ms) {
-                fprintf(vob->fidx, "timestamp: %02u:%02u:%02u:%03u, filepos: %09lx\n",
-                        h, m, (unsigned int) s, ms, ftell(vob->fsub));
-                last_h = h;
-                last_m = m;
-                last_s = (unsigned int) s;
-                last_ms = ms;
-            }
-        }
-        last_pts = pts;
-        last_pts_set = 1;
-
-        /* Packet start code: Windows' Vobsub needs this */
-        p = buffer;
-        *p++ = 0;               /* 0x00 */
-        *p++ = 0;
-        *p++ = 1;
-        *p++ = 0xba;
-        *p++ = 0x40;
-        memset(p, 0, 9);
-        p += 9;
-        {   /* Packet */
-            static unsigned char last_pts[5] = { 0, 0, 0, 0, 0};
-            unsigned char now_pts[5];
-            int pts_len, pad_len, datalen = len;
-            pts *= 90000;
-            now_pts[0] = 0x21 | (((unsigned long)pts >> 29) & 0x0e);
-            now_pts[1] = ((unsigned long)pts >> 22) & 0xff;
-            now_pts[2] = 0x01 | (((unsigned long)pts >> 14) & 0xfe);
-            now_pts[3] = ((unsigned long)pts >> 7) & 0xff;
-            now_pts[4] = 0x01 | (((unsigned long)pts << 1) & 0xfe);
-            pts_len = memcmp(last_pts, now_pts, sizeof(now_pts)) ? sizeof(now_pts) : 0;
-            memcpy(last_pts, now_pts, sizeof(now_pts));
-
-            datalen += 3;       /* Version, PTS_flags, pts_len */
-            datalen += pts_len;
-            datalen += 1;       /* AID */
-            pad_len = 2048 - (p - buffer) - 4 /* MPEG ID */ - 2 /* payload len */ - datalen;
-            /* XXX - Go figure what should go here!  In any case the
-               packet has to be completely filled.  If I can fill it
-               with padding (0x000001be) latter I'll do that.  But if
-               there is only room for 6 bytes then I can not write a
-               padding packet.  So I add some padding in the PTS
-               field.  This looks like a dirty kludge.  Oh well... */
-            if (pad_len < 0) {
-                /* Packet is too big.  Let's try omitting the PTS field */
-                datalen -= pts_len;
-                pts_len = 0;
-                pad_len = 0;
-            } else if (pad_len > 6)
-                pad_len = 0;
-            datalen += pad_len;
-
-            *p++ = 0;           /* 0x0e */
-            *p++ = 0;
-            *p++ = 1;
-            *p++ = 0xbd;
-
-            *p++ = (datalen >> 8) & 0xff; /* length of payload */
-            *p++ = datalen & 0xff;
-            *p++ = 0x80;                /* System-2 (.VOB) stream */
-            *p++ = pts_len ? 0x80 : 0x00; /* pts_flags */
-            *p++ = pts_len + pad_len;
-            memcpy(p, now_pts, pts_len);
-            p += pts_len;
-            memset(p, 0, pad_len);
-            p += pad_len;
-        }
-        *p++ = 0x20 |  vob->aid; /* aid */
-        if (fwrite(buffer, p - buffer, 1, vob->fsub) != 1
-            || fwrite(packet, len, 1, vob->fsub) != 1)
-            perror("ERROR: vobsub write failed");
-        else
-            remain -= p - buffer + len;
-
-        /* Padding */
-        if (remain >= 6) {
-            p = buffer;
-            *p++ = 0x00;
-            *p++ = 0x00;
-            *p++ = 0x01;
-            *p++ = 0xbe;
-            *p++ = (remain - 6) >> 8;
-            *p++ = (remain - 6) & 0xff;
-            /* for better compression, blank this */
-            memset(buffer + 6, 0, remain - (p - buffer));
-            if (fwrite(buffer, remain, 1, vob->fsub) != 1)
-                perror("ERROR: vobsub padding write failed");
-        } else if (remain > 0) {
-            /* I don't know what to output.  But anyway the block
-               needs to be 2KB big */
-            memset(buffer, 0, remain);
-            if (fwrite(buffer, remain, 1, vob->fsub) != 1)
-                perror("ERROR: vobsub blank padding write failed");
-        } else if (remain < 0)
-            fprintf(stderr,
-                    "\nERROR: wrong thing happened...\n"
-                    "  I wrote a %i data bytes spu packet and that's too long\n", len);
-    }
-}
-#endif

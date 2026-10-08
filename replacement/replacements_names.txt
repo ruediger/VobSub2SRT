@@ -1,0 +1,82 @@
+# This file is part of vobsub2srt.
+#
+# Copyright (C) 2026 Bastiaan Stougie <wififreedom2026@protonmail.com>
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+# Replacements for use with vobsub2srt command line option --replacements,
+# to correct common OCR mistakes for person names.
+
+# Regular expression format is Modified ECMAScript
+#
+# See https://en.cppreference.com/cpp/regex/ecmascript for the full reference.
+#
+# Match pattern basics:
+# .        any character, except a newline.
+# \n       a newline.
+# a|b      a or b
+# [a-c]    a, b, or c.
+# [^a-c]   none of a, b, or c.
+# (a|b)    group a or b, can be referrred to in the replacement pattern with
+#          \1, \2, etc.
+#
+# ?        0 or 1 times character a
+# *        0 or more times
+# +        1 or more times times
+# {3}      3 times
+# {3,}     3 or more times
+# {3,5}    3, 4, or 5 times
+# \b       word boundary
+# \B       inside a word
+#
+# ^        begin of line
+# $        end of line
+#
+# Replacement pattern basics:
+#
+# \\       a literal backslash
+# \1       whatever the first () in the match pattern matched
+# \2       etc.
+#
+# vobsub2srt combines the subtitle lines of all subtitle images into one text,
+# with a newline at the end of every subtitle line. Then it applies the
+# match/replace patterns.
+# This makes it possible to match sentences that are spread over multiple lines.
+# Nota bene: a '.' does not match a newline, see above. An example:
+#     ([^.][.!?][ \n]*)i
+#     \1I
+# The match pattern matches an "i" after the end of a sentence, and takes into
+# account newlines. The replacement pattern replaces "i" by "I".
+#
+# To get a good result, after replacements have been applied, the number of
+# lines should still be the same, and no lines should have been inserted or
+# removed.
+
+# Adding new replacements can be tricky.
+# - Order of the replacements often matters. A replacement can modify the
+#   result of previous replacements.
+# - If you see an incorrect result from a vobsub2srt run with option
+#   --replacements:
+#   - Run vobsub2rt without options --replacements, --detect-italic, and 
+#     --base-duration first to get the unmodified OCR output.
+#   - Check if the incorrect result is present in the unmodified OCR output as
+#     well.
+#
+#
+ecmascript
+
+\bFrancois(e?)\b
+François\1
+
+

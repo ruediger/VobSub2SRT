@@ -3,6 +3,8 @@
  *  into .srt text subtitles by using OCR (tesseract). See README.
  *
  *  Copyright (C) 2010-2016 Rüdiger Sonderfeld <ruediger@c-plusplus.de>
+ *  Copyright (C) 2026 Christopher Ogloff <chris.ogloff@gmail.com>
+ *  Copyright (C) 2026 Bastiaan Stougie <wififreedom2026@protonmail.com>
  *
  *  This program is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -18,303 +20,352 @@
  *  along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-// MPlayer stuff
-#include "mp_msg.h" // mplayer message framework
-#include "vobsub.h"
-#include "spudec.h"
-
-// Tesseract OCR
-#include "tesseract/baseapi.h"
-
-#include <iostream>
-#include <string>
-#include <cstdio>
-#include <vector>
-using namespace std;
-
+// Language and option handling.
 #include "langcodes.h++"
 #include "cmd_options.h++"
+#include "version.h++"
 
-typedef void* vob_t;
-typedef void* spu_t;
+// Italics detection with help of opencv
+#include "generic_exception.h++"
+#include "debug.h++"
+#include "OCRSubtitles.h++"
+#include "Replacements.h++"
+#include "VobSub.h++"
 
-// helper struct for caching and fixing end_pts in some cases
-struct sub_text_t {
-  sub_text_t(unsigned start_pts, unsigned end_pts, char const *text)
-    : start_pts(start_pts), end_pts(end_pts), text(text)
-  { }
-  unsigned start_pts, end_pts;
-  char const *text;
-};
+// Tesseract OCR
+#include <tesseract/baseapi.h>
 
-/** Converts time stamp in pts format to a string containing the time stamp for the srt format
- *
- * pts (presentation time stamp) is given with a 90kHz resolution (1/90 ms).
- * srt expects a time stamp as  HH:MM:SS:MSS.
- */
-std::string pts2srt(unsigned pts) {
-  unsigned ms = pts/90;
-  unsigned const h = ms / (3600 * 1000);
-  ms -= h * 3600 * 1000;
-  unsigned const m = ms / (60 * 1000);
-  ms -= m * 60 * 1000;
-  unsigned const s = ms / 1000;
-  ms %= 1000;
+// OpenCV
+#include <opencv2/imgcodecs.hpp>
 
-  enum { length = sizeof("HH:MM:SS,MSS") };
-  char buf[length];
-  snprintf(buf, length, "%02d:%02d:%02d,%03d", h, m, s, ms);
-  return std::string(buf);
-}
+// Builtins/standard libs
+#include <fstream>
+#include <format>
+#include <regex>
 
-/// Dumps the image data to <subtitlename>-<subtitleid>.pgm in Netbpm PGM format
-void dump_pgm(std::string const &filename, unsigned counter, unsigned width, unsigned height,
-              unsigned stride, unsigned char const *image, size_t image_size) {
+void
+process_sub(
+    const std::string& sub_file,
+    const std::string& ifo_file,
+    const std::string& dump_ext,
+    const bool show,
+    const int verbosity,
+    const bool list_languages,
+    const int sub_index,
+    const std::string& sub_lang,
+    const int y_threshold,
+    const std::string& tess_data_dir,
+    const std::string& tess_lang_user,
+    const std::string& tess_blacklist,
+    const std::string& tess_dpi,
+    const unsigned min_width,
+    const unsigned min_height,
+    const std::size_t ocr_batch_size,
+    const Replacements& replacements,
+    const bool detect_italic,
+    const unsigned base_duration,
+    const unsigned chars_per_sec
+    )
+{
+  std::string subname = sub_file;
 
-  char buf[500];
-  snprintf(buf, sizeof(buf), "%s-%04u.pgm", filename.c_str(), counter);
-  FILE *pgm = fopen(buf, "wb");
-  if(pgm) {
-    fprintf(pgm, "P5\n%u %u %u\n", width, height, 255u);
-    for(unsigned i = 0; i < image_size; i += stride) {
-      fwrite(image + i, 1, width, pgm);
-    }
-    fclose(pgm);
-  }
-}
-
-#ifdef CONFIG_TESSERACT_NAMESPACE
-using namespace tesseract;
-#endif
-
-#define TESSERACT_DEFAULT_PATH "<builtin default>"
-#ifndef TESSERACT_DATA_PATH
-#define TESSERACT_DATA_PATH TESSERACT_DEFAULT_PATH
-#endif
-
-int main(int argc, char **argv) {
-  bool dump_images = false;
-  bool verb = false;
-  bool list_languages = false;
-  std::string ifo_file;
-  std::string subname;
-  std::string lang;
-  std::string tess_lang_user;
-  std::string blacklist;
-  std::string tesseract_data_path = TESSERACT_DATA_PATH;
-  int index = -1;
-  int y_threshold = 0;
-  int min_width = 9;
-  int min_height = 1;
-
-  {
-    /************************************************************************************
-     * Any option added here should be added to doc/vobsub2srt.1 and doc/completion.sh! *
-     ************************************************************************************/
-    cmd_options opts;
-    opts.
-      add_option("dump-images", dump_images, "dump subtitles as image files (<subname>-<number>.pgm).").
-      add_option("verbose", verb, "extra verbosity").
-      add_option("ifo", ifo_file, "name of the ifo file. default: tries to open <subname>.ifo. ifo file is optional!").
-      add_option("lang", lang, "language to select", 'l').
-      add_option("langlist", list_languages, "list languages and exit").
-      add_option("index", index, "subtitle index", 'i').
-      add_option("tesseract-lang", tess_lang_user, "set tesseract language (Default: auto detect)").
-      add_option("tesseract-data", tesseract_data_path, "path to tesseract data (Default: " TESSERACT_DATA_PATH ")").
-      add_option("blacklist", blacklist, "Character blacklist to improve the OCR (e.g. \"|\\/`_~<>\")").
-      add_option("y-threshold", y_threshold, "Y (luminance) threshold below which colors treated as black (Default: 0)").
-      add_option("min-width", min_width, "Minimum width in pixels to consider a subpicture for OCR (Default: 9)").
-      add_option("min-height", min_height, "Minimum height in pixels to consider a subpicture for OCR (Default: 1)").
-      add_unnamed(subname, "subname", "name of the subtitle files WITHOUT .idx/.sub ending! (REQUIRED)");
-    if(not opts.parse_cmd(argc, argv) or subname.empty()) {
-      return 1;
+  // cut off .idx or .sub, if present.
+  if (subname.size() >= 4) {
+    const std::string ext = subname.substr(subname.size() - 4, 4);
+    if (ext == ".idx" || ext == ".sub") {
+      subname.resize(subname.size() - 4);
     }
   }
 
-  // Init the mplayer part
-  verbose = verb; // mplayer verbose level
-  mp_msg_init();
+  OCRSubtitles subtitles(subname);
 
-  // Set Y threshold from command-line arg only if given
-  if (y_threshold) {
-    cout << "Using Y palette threshold: " << y_threshold << "\n";
+  // Set Y threshold
+  if (y_threshold != 16) {
+    std::cerr << "Using Y palette threshold: " << y_threshold << "\n";
   }
 
   // Open the sub/idx subtitles
-  spu_t spu;
-  vob_t vob = vobsub_open(subname.c_str(), ifo_file.empty() ? 0x0 : ifo_file.c_str(), 1, y_threshold, &spu);
-  if(not vob or vobsub_get_indexes_count(vob) == 0) {
-    cerr << "Couldn't open VobSub files '" << subname << ".idx/.sub'\n";
-    return 1;
+  VobSub vobsub;
+  if (verbosity) {
+    std::cerr << "Reading '" << subname << ".idx'" << std::endl;
   }
+  vobsub.open(subname, ifo_file, y_threshold);
 
-  // list languages and exit
-  if(list_languages) {
-    cout << "Languages:\n";
-    for(size_t i = 0; i < vobsub_get_indexes_count(vob); ++i) {
-      char const *const id = vobsub_get_id(vob, i);
-      cout << i << ": " << (id ? id : "(no id)") << '\n';
+  // list languages and return
+  if (list_languages) {
+    std::cout << "'" << subname << "': languages:\n";
+    for (int i = 0; const auto& it : vobsub.languages()) {
+      std::cout << i++ << ": " << (it.size() ? it.c_str() : "(no id)") << std::endl;
     }
-    return 0;
+    return;
   }
 
-  // Handle stream Ids and language
-
-  if(not lang.empty() and index >= 0) {
-    cerr << "Setting both lang and index not supported.\n";
-    return 1;
-  }
-
-  // default english
-  char const *tess_lang = tess_lang_user.empty() ? "eng" : tess_lang_user.c_str();
-  if(not lang.empty()) {
-    if(vobsub_set_from_lang(vob, lang.c_str()) < 0) {
-      cerr << "No matching language for '" << lang << "' found! (Trying to use default)\n";
+  // Tesseract: set default OCR language to eng, unless overridden by user
+  // or inferred from selected subtitle track.
+  const char* tess_lang = tess_lang_user.empty() ? "eng" : tess_lang_user.c_str();
+  if (!sub_lang.empty()) {
+    if (vobsub.set_subtitle_index_by_language(sub_lang)) {
+      if (tess_lang_user.empty()) {
+	const char* const lang3 = iso639_1_to_639_3(sub_lang.c_str());
+	if (lang3) {
+	  tess_lang = lang3;
+	}
+      }
     }
-    else if(tess_lang_user.empty()) {
-      // convert two letter lang code into three letter lang code (required by tesseract)
-      char const *const lang3 = iso639_1_to_639_3(lang.c_str());
-      if(lang3) {
-        tess_lang = lang3;
+    else {
+      std::string const lang1 = vobsub.set_subtitle_index(0);
+      std::cerr << "No subtitle index with language matching " <<
+	"'" << sub_lang << "' found, using index 0 (" << lang1 << ")." <<
+	std::endl;
+    }
+  } else if (sub_index >= 0) {
+    std::string const lang1 = vobsub.set_subtitle_index(sub_index);
+    if (!lang1.empty()) {
+      if (tess_lang_user.empty()) {
+	const char* const lang3 = iso639_1_to_639_3(lang1.c_str());
+	if (lang3) {
+	  tess_lang = lang3;
+	}
       }
     }
   }
-  else {
-    if(index >= 0) {
-      if(static_cast<unsigned>(index) >= vobsub_get_indexes_count(vob)) {
-        cerr << "Index argument out of range: " << index << " ("
-             << vobsub_get_indexes_count(vob) << ")\n";
-        return 1;
-      }
-      vobsub_id = index;
-    }
-
-    if(vobsub_id >= 0) { // try to set correct tesseract lang for default stream
-      char const *const lang1 = vobsub_get_id(vob, vobsub_id);
-      if(lang1 and tess_lang_user.empty()) {
-        char const *const lang3 = iso639_1_to_639_3(lang1);
-        if(lang3) {
-          tess_lang = lang3;
-        }
-      }
-    }
+  
+  // Tesseract: announce language data dir for verbosity. This needs a bit of work.
+  if (verbosity && !tess_data_dir.empty()) {
+    std::cerr << "Using Tesseract data directory: '" << tess_data_dir << "'\n";
   }
 
-  // Init Tesseract
-  char const *tess_path = NULL;
-  if (tesseract_data_path != TESSERACT_DEFAULT_PATH)
-    tess_path = tesseract_data_path.c_str();
+  // Tesseract: init
+  tesseract::TessBaseAPI tess_base_api;
+  if (tess_base_api.Init(
+	(tess_data_dir.empty() ? NULL : tess_data_dir.c_str()),
+       	tess_lang,
+       	tesseract::OEM_LSTM_ONLY) == -1) {
+    throw generic_exception("Failed to initialize Tesseract (OCR)");
+  }
+  
+  // Tesseract: blacklist if not empty
+  if (!tess_blacklist.empty()) {
+    tess_base_api.SetVariable("tessedit_char_blacklist", tess_blacklist.c_str());
+  }
+  
+  // Tesseract: run multithreaded
+  // TODO test: does this produce better, same, or worse results
+  tess_base_api.SetVariable("tessedit_parallelize", "1");
 
-#ifdef CONFIG_TESSERACT_NAMESPACE
-  TessBaseAPI tess_base_api;
-  if(tess_base_api.Init(tess_path, tess_lang) == -1) {
-    cerr << "Failed to initialize tesseract (OCR).\n";
-    return 1;
-  }
-  if(not blacklist.empty()) {
-    tess_base_api.SetVariable("tessedit_char_blacklist", blacklist.c_str());
-  }
-#else
-  TessBaseAPI::SimpleInit(tess_path, tess_lang, false); // TODO params
-  if(not blacklist.empty()) {
-    TessBaseAPI::SetVariable("tessedit_char_blacklist", blacklist.c_str());
-  }
-#endif
+  // Tesseract: set DPI to 72, or user-specified with --dpi
+  // TODO test: do different values produce better results
+  tess_base_api.SetVariable("user_defined_dpi", tess_dpi.c_str());
+
+  // Tesseract: attempt to improve whitespace detection
+  tess_base_api.SetVariable("tessedit_use_reject_spaces", "0");
+  tess_base_api.SetVariable("tosp_improve_thresh", "1");
 
   // Open srt output file
-  string const srt_filename = subname + ".srt";
-  FILE *srtout = fopen(srt_filename.c_str(), "w");
-  if(not srtout) {
-    perror("could not open .srt file");
-    return 1;
+  std::ofstream srt_ofs;
+  try {
+    srt_ofs.exceptions(std::ios_base::failbit | std::ios_base::badbit);
+    srt_ofs.open(subname + ".srt",
+	std::ios_base::out | std::ios_base::trunc);
+  }
+  catch (...) {
+    throw generic_exception("Could not open .srt file for writing");
   }
 
   // Read subtitles and convert
-  void *packet;
-  int timestamp; // pts100
-  int len;
-  unsigned last_start_pts = 0;
   unsigned sub_counter = 1;
-  vector<sub_text_t> conv_subs;
-  conv_subs.reserve(200); // TODO better estimate
-  while( (len = vobsub_get_next_packet(vob, &packet, &timestamp)) > 0) {
-    if(timestamp >= 0) {
-      spudec_assemble(spu, reinterpret_cast<unsigned char*>(packet), len, timestamp);
-      spudec_heartbeat(spu, timestamp);
-      unsigned char const *image;
-      size_t image_size;
-      unsigned width, height, stride, start_pts, end_pts;
-      spudec_get_data(spu, &image, &image_size, &width, &height, &stride, &start_pts, &end_pts);
 
-      // skip this packet if it is another packet of a subtitle that
-      // was decoded from multiple mpeg packets.
-      if (start_pts == last_start_pts) {
-        continue;
-      }
-      last_start_pts = start_pts;
+  if (verbosity) {
+    std::cerr << "Reading subtitle start/end times and images from '" << subname << ".sub'" << std::endl;
+  }
 
-      if(width < (unsigned int)min_width || height < (unsigned int)min_height) {
-        cerr << "WARNING: Image too small " << sub_counter << ", size: " << image_size << " bytes, "
-             << width << "x" << height << " pixels, expected at least " << min_width << "x" << min_height << "\n";
-        continue;
-      }
+  while (vobsub.next()) {
+    if (vobsub.sp_width == 0 || vobsub.sp_height == 0) {
+      std::cerr << sub_counter << ": start " << vobsub.start_pts <<
+	", image width: " << vobsub.sp_width << ", height: " << vobsub.sp_height <<
+	": skipping" << std::endl;
+      continue;
+    }
 
-      if(verbose > 0 and static_cast<unsigned>(timestamp) != start_pts) {
-        cerr << sub_counter << ": time stamp from .idx (" << timestamp
-             << ") doesn't match time stamp from .sub ("
-             << start_pts << ")\n";
-      }
+    if (vobsub.sp_width < min_width || vobsub.sp_height < min_height) {
+      std::cerr << "WARNING: " << sub_counter << ": image too small" <<
+	", size: " << vobsub.sp_image_size << " bytes" <<
+	", " << vobsub.sp_width << "x" << vobsub.sp_height << " pixels" <<
+	", require at least " <<
+	", " << min_width << "x" << min_height << " pixels" <<
+	": skipping" << std::endl;
+      continue;
+    }
 
-      if(dump_images) {
-        dump_pgm(subname, sub_counter, width, height, stride, image, image_size);
-      }
+    // dump subtitle image to file for option --dump-images
+    if (dump_ext.size()) {
+      std::stringstream ss;
+      ss << subname << "-" << std::format("{:04}", sub_counter) << "." << dump_ext;
+      cv::Mat sp_img(
+	  static_cast<int>(vobsub.sp_height),
+	  static_cast<int>(vobsub.sp_width),
+	  CV_8UC1,
+	  (void *) vobsub.sp_image,
+	  static_cast<std::size_t>(vobsub.sp_stride));
+      cv::imwrite(ss.str(), sp_img);
+    }
 
-#ifdef CONFIG_TESSERACT_NAMESPACE
-      char *text = tess_base_api.TesseractRect(image, 1, stride, 0, 0, width, height);
-#else
-      char *text = TessBaseAPI::TesseractRect(image, 1, stride, 0, 0, width, height);
-#endif
-      if(not text) {
-        cerr << "ERROR: OCR failed for " << sub_counter << '\n';
-        char const errormsg[] = "VobSub2SRT ERROR: OCR failure!";
-        // using raw memory is evil but that's the way Tesseract works
-        // If we switch to C++11 we can use unique_ptr.
-        text = new char[sizeof(errormsg)];
-        memcpy(text, errormsg, sizeof(errormsg));
-      }
-      else {
-          size_t size = strlen(text);
-          while (size > 0 and isspace(text[--size])) {
-              text[size] = '\0';
-          }
-      }
-      if(verb) {
-        cout << sub_counter << " Text: " << text << endl;
-      }
-      conv_subs.push_back(sub_text_t(start_pts, end_pts, text));
-      ++sub_counter;
+    const bool have_text = subtitles.append(
+	sub_counter,
+	vobsub.start_pts,
+	vobsub.end_pts,
+	vobsub.sp_image,
+	vobsub.sp_width,
+	vobsub.sp_height,
+	vobsub.sp_stride);
+
+    if (have_text) {
+      sub_counter++;
     }
   }
 
-  // write the file, fixing end_pts when needed
-  for(unsigned i = 0; i < conv_subs.size(); ++i) {
-    if(conv_subs[i].end_pts == UINT_MAX && i+1 < conv_subs.size())
-      conv_subs[i].end_pts = conv_subs[i+1].start_pts;
+  if (verbosity) {
+    std::cerr << "Performing OCR" << std::endl;
+  }
+  subtitles.do_ocr(tess_base_api, ocr_batch_size, show);
 
-    fprintf(srtout, "%u\n%s --> %s\n%s\n\n", i+1, pts2srt(conv_subs[i].start_pts).c_str(),
-            pts2srt(conv_subs[i].end_pts).c_str(), conv_subs[i].text);
+  if (verbosity) {
+    std::cerr << "Applying " << replacements.num_replacements() <<
+      " match/replacement patterns" << std::endl;
+  }
+  subtitles.correct_ocr(replacements);
 
-    delete[]conv_subs[i].text;
-    conv_subs[i].text = 0x0;
+  if (detect_italic) {
+    if (verbosity) {
+      std::cerr << "Performing italic detection" << std::endl;
+    }
+    subtitles.detect_italic();
   }
 
-#ifdef CONFIG_TESSERACT_NAMESPACE
-  tess_base_api.End();
-#else
-  TessBaseAPI::End();
-#endif
-  fclose(srtout);
-  cout << "Wrote Subtitles to '" << srt_filename << "'\n";
-  vobsub_close(vob);
-  spudec_free(spu);
+  if (verbosity) {
+    std::cerr << "Writing subtitles to '" << subname << ".srt'" << std::endl;
+  }
+  subtitles.write_srt(srt_ofs, base_duration, chars_per_sec);
+
+  std::cerr << "Wrote Subtitles to '" << subname << ".srt'\n";
+}
+
+int
+main2(int argc, char **argv) {
+  bool show = false;
+  std::string dump_ext;
+  int verbosity = -1;
+  std::string ifo_file;
+  bool list_languages = false;
+  int sub_index = -1;
+  std::string sub_lang;
+  std::string tess_lang_user;
+  std::string tess_blacklist;
+  std::string tess_data_dir;
+  std::string tess_dpi = "72";
+  int y_threshold = 16;
+  unsigned min_width = 1;
+  unsigned min_height = 1;
+  std::size_t ocr_batch_size = 20;
+  std::vector<std::string> replacements_path_vec;
+  bool detect_italic = false;
+  unsigned base_duration = 0;
+  unsigned chars_per_sec = 19;
+  std::vector<std::string> subname_vec;
+
+  {
+    cmd_options opts;
+    unsigned debug_st_num = 0;
+    unsigned batch_size = 20;
+    opts.
+      add_option("show", show, "Show subtitles being written.").
+      add_option("dump-images", dump_ext, "Save subtitle image files with specified extension (<subname>-<number>.ext) (pgm, png, ...).").
+      add_option("debug", debug, "Write all kinds of debug info to standard error.").
+      add_option("debug-number", debug_st_num, "Write all kinds of debug info to standard error, for a specific subtitle number.").
+      add_option("debug-images", debug_ext, "Also write debug images for options --debug and --debug-number (pgm, png, ...).").
+      add_option("verbose", verbosity, "Verbosity, a value of 1 or 2. Also applies to decoder.").
+      add_option("ifo", ifo_file, "Name of the IFO file. Default: tries to open <subname>.ifo(case insensitive).\n\t\t\t\tIFO file is optional but may fix empty palette issues!").
+      add_option("index", sub_index, "Subtitle index to select. Incompatible with option --lang.", 'i').
+      add_option("lang", sub_lang, "Subtitle language to select (e.g. en, de, fr, de, es). Incompatible with option --index.", 'l').
+      add_option("langlist", list_languages, "List subtitle languages present in the .idx/.sub files and exit").
+      add_option("tesseract-lang", tess_lang_user, "Desired Tesseract language (e.g. eng, deu, fra, esp, eng+fra)\n\t\t\t\t(Default: autodetect)").
+      add_option("tesseract-data", tess_data_dir, "Path to Tesseract data (e.g. you have tessdata_best and wish to\n\t\t\t\tuse it. Default: autodetect)").
+      add_option("dpi", tess_dpi, "Set DPI for Tesseract OCR. Default: 72.").
+      add_option("blacklist", tess_blacklist, "Character blacklist to improve the OCR (e.g. \"|\\/`_~<>\").").
+      add_option("y-threshold", y_threshold, "Y (luminance) threshold below which colors treated as black. Default: 16.").
+      add_option("min-width", min_width, "Minimum width in pixels to consider a subtitle picture for OCR (Default: 1)").
+      add_option("min-height", min_height, "Minimum height in pixels to consider a subtitle picture for OCR (Default: 1)").
+      add_option("ocr-batch-size", batch_size, "Perform OCR on combined images. Can fix empty or inaccurate OCR results.\n\t\t\t\tDefault: 20.").
+      add_option("replacements", replacements_path_vec, "Immediately after OCR, apply replacements defined in the specified file or,\n\t\t\t\tif a directory, in the replacements_*.txt files in the directory.\n\t\t\t\tOption can be specified multiple times.").
+      add_option("detect-italic", detect_italic, "Detect italic. Add <i> and </i> to the output where applicable.").
+      add_option("base-duration", base_duration, "Max subtitle display duration (msec) = \n\t\t\t\t  base_duration + 1000 * subtitle_length_in_chars / chars_per_sec\n\t\t\t\tDefault: 0 = disable, recommended: 1500.").
+      add_option("chars-per-sec", chars_per_sec, "See --base-duration. Default: 19, recommended: 15..20.");
+
+    opts.add_unnameds(subname_vec, "subname", "Name of one of the .idx/.sub files. Ending .idx/.sub optional.\n\t\t\t\tMultiple names of .idx/.sub files can be specified.");
+    std::cerr << "VobSub2SRT version " << version << '\n';
+    if(!opts.parse_cmd(argc, argv)) {
+      return 0;
+    }
+
+    debug_subtitle_number = static_cast<std::size_t>(debug_st_num);
+
+    if (verbosity < 0) {
+      verbosity = 0;
+    }
+
+    ocr_batch_size = static_cast<std::size_t>(batch_size);
+
+    if (!sub_lang.empty() && sub_index >= 0) {
+      std::cerr << "Specifiying both --lang and --index not supported.\n";
+      return 1;
+    }
+
+  }
+
+  if (verbosity > 0) {
+    VobSub::verbose(verbosity);
+  }
+  
+  // Read the replacements file first, to immediately report syntax errors in
+  // the file, instead of after OCR has finished.
+  Replacements replacements;
+  for (const auto& it : replacements_path_vec) {
+    replacements.read(it, (verbosity > 0));
+  }
+
+  for (const auto& sub_file : subname_vec) {
+    process_sub(
+	sub_file,
+	ifo_file,
+	dump_ext,
+	show,
+	verbosity,
+	list_languages,
+	sub_index,
+	sub_lang,
+	y_threshold,
+	tess_data_dir,
+	tess_lang_user,
+	tess_blacklist,
+	tess_dpi,
+	min_width,
+	min_height,
+	ocr_batch_size,
+	replacements,
+	detect_italic,
+	base_duration,
+	chars_per_sec);
+  }
+  return 0;
+}
+
+int
+main(int argc, char **argv) {
+  try {
+    return main2(argc, argv);
+  }
+  catch (const std::exception& e) {
+    std::cerr << "ERROR: " << e.what() << std::endl;
+  }
+  return 1;
 }

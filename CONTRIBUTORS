@@ -1,0 +1,63 @@
+Most code is from the MPlayer project.
+- Bastiaan Stougie <wififreedom2026@protonmail.com>
+  Sep. 2026:
+  - option --replacements FILE
+    Specify a file with regular expression match patterns and replacement
+    patterns. The replacements will be applied immediately after OCR, before
+    optional italic detection. A sample replacements file is available in the
+    source code repository: replacements/replacements_EN.txt
+  - option --detect-italic:
+    Detect text that is italic and mark it as such in the output .srt file with
+    <i> and </i> tags. Uses OpenCV contour detection to improve bounding boxes
+    received from Tesseract, then looks at the leftmost symbol pixel in the top
+    row and bottom row of the symbol bounding box to determine, based on
+    collected statistics, if a symbol is italic or not. Propagates the results
+    to the word and neighbouring words.
+  - option --ocr-batch-size:
+    Combine multiple subtitle images into one image for increased OCR accuracy
+    and to prevent that OCR does not find any text if there's only a little
+    text in a subtitle image.
+  - options --base-duration and --chars-per-sec:
+    Limit maximum subtitle display information based on a base duration plus
+    a duration based on the minimum number of characters per second a viewer is
+    to read. This prevents that subtitles linger on screen until the next
+    subtitle appears, and provides the reader with enough time to read them.
+  - options --debug-number and --debug-images:
+    for debugging
+  - fix for broken mplayer code that read past the end of a buffer:
+    This could also cause an invalid palette and therefore broken images, with
+    a bad OCR result.
+    See also https://trac.mplayerhq.hu/ticket/2432 .
+  - fix for skipped subtitle images:
+    No longer process packet fragments and look at start_pts to figure out if a
+    new packet has arrived. Instead, wait for a packet to have been completely
+    assembled from its fragments, then process it.
+    The old way of looking at fragments and start_pts skips subtitle images if
+    start_pts is the same for multiple packets.
+  - automatic threshold limit detection:
+    Based on image color histogram. Better OCR results than with hard-coded
+    threshold value 128, which can lose too much information.
+  - ability to dump subtitle images in any file format OpenCV supports
+    Library libpng no longer required, OpenCV used instead.
+  - exception safety and exception handling
+  - always replace "|" received from Tesseract with "I".
+- Chris Ogloff <chris.ogloff@gmail.com> Mar. 2026: added memory safety,
+  modern Tesseract calls, validated with Valgrind, separated MPlayer verbosity
+  from displaying realtime subtitle decoding, ensured compatibility across Linux distributions.
+  Apr. 2026: Scaling code implemented (though it needs preprocessing).
+  Jun. 2026: PNG writing implemented.
+- Ethan Dye <mrtops03@gmail.com> https://github.com/ecdye/VobSub2SRT
+  Image inversion code, resulting in cleaner and quicker output.
+- Armin Häberling <armin.aha@gmail.com> wrote a patch to fix an issue with
+  multiple instances of the same subtitle in result file (21af426)
+- James Harris <jimmy@jamesharris.org> wrote the formula for Homebrew (54f311d6)
+- Leo Koppelkamm reported and fixed issue #5 and problems with long filenames
+  (b903074c, 36ec8da, d3602d6)
+- Till Korten <webmaster@korten-privat.de> wrote the ebuild script (#13)
+- Andreasf fixed missing libavutil include path (3a175eb, #15)
+- Michal Gawlik fixed the overlapping issue (5b2ccabc55f, #29, #32)
+- "bit" made sure no trailing whitespace are written to the SRT (3a59dc278abc2, #38)
+- Baudouin Raoult for various fixes (028f742, #44, b722a03, #42, 7293ac2, #40)
+- Justyn Butler added the y-threshold support (f873761, #43)
+- James Laird-Wah added min-width/height support and fixed other issues (41c6844, #48, #46)
+- Filirom1 fixed a minor issue (4ed58c2, #49)

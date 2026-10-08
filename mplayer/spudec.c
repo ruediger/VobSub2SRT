@@ -26,10 +26,32 @@
  * with MPlayer; if not, write to the Free Software Foundation, Inc.,
  * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
  */
+/* FFmpeg/libavutil licensing information:
 
-// #include "config.h"
+common.h is copyright (c) 2006 Michael Niedermayer <michaelni@gmx.at>
+bswap.h is copyright (C) 2006 by Michael Niedermayer <michaelni@gmx.at>
+intreadwrite.h does not contain a specific copyright notice.
+
+the code is licensed under LGPL 2 with the following license header
+
+FFmpeg is free software; you can redistribute it and/or
+modify it under the terms of the GNU Lesser General Public
+License as published by the Free Software Foundation; either
+version 2.1 of the License, or (at your option) any later version.
+
+FFmpeg is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+Lesser General Public License for more details.
+
+You should have received a copy of the GNU Lesser General Public
+License along with FFmpeg; if not, write to the Free Software
+Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+
+*/
+
 #include "mp_msg.h"
-
+#include <inttypes.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -37,14 +59,11 @@
 #include <unistd.h>
 #include <string.h>
 #include <math.h>
-//#include "libvo/sub.h"  // R: no OSD stuff needed
-//#include "libvo/video_out.h" // R: no OSD stuff needed
 
 int sub_pos = 100; // R: copied from libvo/sub.c
 
 #include "spudec.h"
 #include "vobsub.h"
-// #include "libswscale/swscale.h" // R: no swscalar gaussian aamode
 
 #define FFMAX(a,b) ((a) > (b) ? (a) : (b))
 #define FFMIN(a,b) ((a) > (b) ? (b) : (a))
@@ -57,7 +76,7 @@ int sub_pos = 100; // R: copied from libvo/sub.c
    4: uses swscaler gaussian (this is the only one that looks good) R: Not supported (libswscale dependency removed)
  */
 
-int spu_aamode = 3;
+int spu_aamode = 2;
 int spu_alignment = -1;
 float spu_gaussvar = 1.0;
 
@@ -224,7 +243,7 @@ static inline void spudec_cut_image(spudec_handle_t *this)
 
 static int spudec_alloc_image(spudec_handle_t *this, int stride, int height)
 {
-  if (this->width > stride) // just a safeguard
+  if (this->width > (unsigned int)stride) // just a safeguard
     this->width = stride;
   this->stride = stride;
   this->height = height;
@@ -295,7 +314,7 @@ static int apply_palette_crop(spudec_handle_t *this,
     color = (color >> 16) & 0xff;
     // convert to MPlayer-style gray/alpha palette
     color = FFMIN(color, alpha);
-    pal[i] = (-alpha << 8) | color;
+    pal[i] = ((256 - alpha) << 8) | color;
   }
   src = this->pal_image + crop_y * this->pal_width + crop_x;
   pal2gray_alpha(pal, src, this->pal_width,
@@ -430,7 +449,7 @@ static void compute_palette(spudec_handle_t *this, packet_t *packet)
 
 static void spudec_process_control(spudec_handle_t *this, int pts100)
 {
-  int a,b,c,d; /* Temporary vars */
+  unsigned int a,b,c,d; /* Temporary vars */
   unsigned int date, type;
   unsigned int off;
   unsigned int start_off = 0;
@@ -463,7 +482,7 @@ static void spudec_process_control(spudec_handle_t *this, int pts100)
 	/* Menu ID, 1 byte */
 	mp_msg(MSGT_SPUDEC,MSGL_DBG2,"Menu ID\n");
         /* shouldn't a Menu ID type force display start? */
-	start_pts = pts100 < 0 && -pts100 >= date ? 0 : pts100 + date;
+	start_pts = pts100 < 0 && (unsigned int)(-pts100) >= date ? 0 : pts100 + date;
 	end_pts = UINT_MAX;
 	display = 1;
 	this->is_forced_sub=~0; // current subtitle is forced
@@ -471,7 +490,7 @@ static void spudec_process_control(spudec_handle_t *this, int pts100)
       case 0x01:
 	/* Start display */
 	mp_msg(MSGT_SPUDEC,MSGL_DBG2,"Start display!\n");
-	start_pts = pts100 < 0 && -pts100 >= date ? 0 : pts100 + date;
+	start_pts = pts100 < 0 && (unsigned int)(-pts100) >= date ? 0 : pts100 + date;
 	end_pts = UINT_MAX;
 	display = 1;
 	this->is_forced_sub=0;
@@ -479,7 +498,7 @@ static void spudec_process_control(spudec_handle_t *this, int pts100)
       case 0x02:
 	/* Stop display */
 	mp_msg(MSGT_SPUDEC,MSGL_DBG2,"Stop display!\n");
-	end_pts = pts100 < 0 && -pts100 >= date ? 0 : pts100 + date;
+	end_pts = pts100 < 0 && (unsigned int)(-pts100) >= date ? 0 : pts100 + date;
 	break;
       case 0x03:
 	/* Palette */
@@ -553,7 +572,7 @@ static void spudec_process_control(spudec_handle_t *this, int pts100)
       continue;
     if (end_pts == UINT_MAX && start_off != next_off) {
       end_pts = get_be16(this->packet + next_off) * 1024;
-      end_pts = 1 - pts100 >= end_pts ? 0 : pts100 + end_pts - 1;
+      end_pts = (unsigned int)(1 - pts100) >= end_pts ? 0 : pts100 + end_pts - 1;
     }
     if (end_pts > 0) {
       packet_t *packet = calloc(1, sizeof(packet_t));
@@ -581,20 +600,7 @@ static void spudec_process_control(spudec_handle_t *this, int pts100)
 
 static void spudec_decode(spudec_handle_t *this, int pts100)
 {
-#if 0 // R: OSD stuff removed
-  if (!this->hw_spu)
-    spudec_process_control(this, pts100);
-  else if (pts100 >= 0) {
-    static vo_mpegpes_t packet = { NULL, 0, 0x20, 0 };
-    static vo_mpegpes_t *pkg=&packet;
-    packet.data = this->packet;
-    packet.size = this->packet_size;
-    packet.timestamp = pts100;
-    this->hw_spu->draw_frame((uint8_t**)&pkg);
-  }
-#else
   spudec_process_control(this, pts100);
-#endif
 }
 
 int spudec_changed(void * this)
@@ -607,6 +613,7 @@ void spudec_assemble(void *this, unsigned char *packet, unsigned int len, int pt
 {
   spudec_handle_t *spu = this;
 //  spudec_heartbeat(this, pts100);
+#ifdef SPUDEC_ASSEMBLE_BROKEN_CODE
   if (len < 2) {
       mp_msg(MSGT_SPUDEC,MSGL_WARN,"SPUasm: packet too short\n");
       return;
@@ -614,6 +621,20 @@ void spudec_assemble(void *this, unsigned char *packet, unsigned int len, int pt
   spu->packet_pts = pts100;
   if (spu->packet_offset == 0) {
     unsigned int len2 = get_be16(packet);
+#else
+  // Bugfix for https://trac.mplayerhq.hu/ticket/2432
+  spu->packet_pts = pts100;
+  if (spu->packet_offset == 0) {
+    unsigned int len2 = 0;
+    // The first fragment of a packet has the packet size encoded in two bytes,
+    // followed by packet data. So its length must be at least 2 bytes.
+    // Subsequent fragments only have data, so can have a length < 2 bytes.
+    if (len < 2) {
+	mp_msg(MSGT_SPUDEC,MSGL_WARN,"SPUasm: packet too short\n");
+	return;
+    }
+    len2 = get_be16(packet);
+#endif
     // Start new fragment
     if (spu->packet_reserve < len2) {
       free(spu->packet);
@@ -623,7 +644,8 @@ void spudec_assemble(void *this, unsigned char *packet, unsigned int len, int pt
     if (spu->packet != NULL) {
       spu->packet_size = len2;
       if (len > len2) {
-	mp_msg(MSGT_SPUDEC,MSGL_WARN,"SPUasm: invalid frag len / len2: %d / %d \n", len, len2);
+	mp_msg(MSGT_SPUDEC,MSGL_WARN,"SPUasm error: Raccoons encountered in stream\n"
+	       "invalid frag len / len2: %d / %d \n", len, len2);
 	return;
       }
       memcpy(spu->packet, packet, len);
@@ -633,7 +655,7 @@ void spudec_assemble(void *this, unsigned char *packet, unsigned int len, int pt
   } else {
     // Continue current fragment
     if (spu->packet_size < spu->packet_offset + len){
-      mp_msg(MSGT_SPUDEC,MSGL_WARN,"SPUasm: invalid fragment\n");
+      mp_msg(MSGT_SPUDEC,MSGL_WARN,"SPUasm: invalid fragment.\n");
       spu->packet_size = spu->packet_offset = 0;
       return;
     } else {
@@ -641,6 +663,7 @@ void spudec_assemble(void *this, unsigned char *packet, unsigned int len, int pt
       spu->packet_offset += len;
     }
   }
+#ifdef SPUDEC_ASSEMBLE_BROKEN_CODE
 #if 1
   // check if we have a complete packet (unfortunatelly packet_size is bad
   // for some disks)
@@ -674,6 +697,12 @@ void spudec_assemble(void *this, unsigned char *packet, unsigned int len, int pt
     spu->packet_offset = 0;
   }
 #endif
+#else
+  if (spu->packet_offset == spu->packet_size) {
+    spudec_decode(spu, pts100);
+    spu->packet_offset = 0;
+  }
+#endif
 }
 
 void spudec_reset(void *this)	// called after seek
@@ -686,14 +715,24 @@ void spudec_reset(void *this)	// called after seek
   spu->packet_size = spu->packet_offset = 0;
 }
 
+#ifdef SPUDEC_HEARTBEAT_NO_RETURN_VALUE
 void spudec_heartbeat(void *this, unsigned int pts100)
 {
+#else
+int spudec_heartbeat(void *this, unsigned int pts100)
+{
+  int dequeued = 0;
+#endif
   spudec_handle_t *spu = this;
   spu->now_pts = pts100;
 
   // TODO: detect and handle broken timestamps (e.g. due to wrapping)
   while (spu->queue_head != NULL && pts100 >= spu->queue_head->start_pts) {
     packet_t *packet = spudec_dequeue_packet(spu);
+#ifdef SPUDEC_HEARTBEAT_NO_RETURN_VALUE
+#else
+    dequeued++;
+#endif
     spu->start_pts = packet->start_pts;
     spu->end_pts = packet->end_pts;
     if (packet->is_decoded) {
@@ -719,6 +758,11 @@ void spudec_heartbeat(void *this, unsigned int pts100)
     spudec_free_packet(packet);
     spu->spu_changed = 1;
   }
+#ifdef SPUDEC_HEARTBEAT_NO_RETURN_VALUE
+#else
+  // let the caller know there is a new packet
+  return dequeued;
+#endif
 }
 
 int spudec_visible(void *this){
@@ -738,7 +782,7 @@ void spudec_set_forced_subs_only(void * const this, const unsigned int flag)
   }
 }
 
-void spudec_draw(void *this, void (*draw_alpha)(int x0,int y0, int w,int h, unsigned char* src, unsigned char *srca, int stride))
+void spudec_draw(void *this, void (*draw_alpha)(int x0, int y0, int w, int h, unsigned char* src, unsigned char *srca, int stride))
 {
     spudec_handle_t *spu = this;
     if (spudec_visible(spu))
@@ -819,7 +863,7 @@ static void scale_table(unsigned int start_src, unsigned int start_tar, unsigned
   }
   src_step = (delta_src << 16) / delta_tar >>1;
   for (t = 0; t<=delta_tar; src += (src_step << 1), t++){
-    table[t].position= FFMIN(src >> 16, end_src - 1);
+    table[t].position= FFMIN((unsigned int)(src >> 16), end_src - 1);
     table[t].right_down = src & 0xffff;
     table[t].left_up = 0x10000 - table[t].right_down;
   }
@@ -857,36 +901,7 @@ static void scale_image(int x, int y, scale_pixel* table_x, scale_pixel* table_y
   }
 }
 
-#if 0 // R: removed sws scaling
-static void sws_spu_image(unsigned char *d1, unsigned char *d2, int dw, int dh,
-                          int ds, const unsigned char* s1, unsigned char* s2,
-                          int sw, int sh, int ss)
-{
-	struct SwsContext *ctx;
-	static SwsFilter filter;
-	static int firsttime = 1;
-	static float oldvar;
-	int i;
-
-	if (!firsttime && oldvar != spu_gaussvar) sws_freeVec(filter.lumH);
-	if (firsttime) {
-		filter.lumH = filter.lumV =
-			filter.chrH = filter.chrV = sws_getGaussianVec(spu_gaussvar, 3.0);
-		sws_normalizeVec(filter.lumH, 1.0);
-		firsttime = 0;
-		oldvar = spu_gaussvar;
-	}
-
-	ctx=sws_getContext(sw, sh, PIX_FMT_GRAY8, dw, dh, PIX_FMT_GRAY8, SWS_GAUSS, &filter, NULL, NULL);
-	sws_scale(ctx,&s1,&ss,0,sh,&d1,&ds);
-	for (i=ss*sh-1; i>=0; i--) if (!s2[i]) s2[i] = 255; //else s2[i] = 1;
-	sws_scale(ctx,&s2,&ss,0,sh,&d2,&ds);
-	for (i=ds*dh-1; i>=0; i--) if (d2[i]==0) d2[i] = 1; else if (d2[i]==255) d2[i] = 0;
-	sws_freeContext(ctx);
-}
-#endif
-
-void spudec_draw_scaled(void *me, unsigned int dxs, unsigned int dys, void (*draw_alpha)(int x0,int y0, int w,int h, unsigned char* src, unsigned char *srca, int stride))
+void spudec_draw_scaled(void *me, unsigned int dxs, unsigned int dys, void (*draw_alpha)(int x0, int y0, int w, int h, unsigned char* src, unsigned char *srca, int stride))
 {
   spudec_handle_t *spu = me;
   scale_pixel *table_x;
@@ -914,6 +929,12 @@ void spudec_draw_scaled(void *me, unsigned int dxs, unsigned int dys, void (*dra
 	spu->scaled_start_row = spu->start_row * scaley / 0x100;
 	spu->scaled_width = spu->width * scalex / 0x100;
 	spu->scaled_height = spu->height * scaley / 0x100;
+	if (spu->scaled_width == 0 || spu->scaled_height == 0) {
+	  mp_msg(MSGT_SPUDEC, MSGL_FATAL,
+		 "Fatal: scaled image resulted in null dimensions! (%u x %u from %u x %u\n",
+		 spu->scaled_width, spu->scaled_height, spu->width, spu->height);
+	  goto nothing_to_do;
+	}
 	/* Kludge: draw_alpha needs width multiple of 8 */
 	spu->scaled_stride = (spu->scaled_width + 7) & ~7;
 	if (spu->scaled_image_size < spu->scaled_stride * spu->scaled_height) {
@@ -938,13 +959,6 @@ void spudec_draw_scaled(void *me, unsigned int dxs, unsigned int dys, void (*dra
 	  }
 	  switch(spu_aamode&15) {
 	  case 4:
-#if 0 // R: no swscalar gaussian aa supported
-	  sws_spu_image(spu->scaled_image, spu->scaled_aimage,
-		  spu->scaled_width, spu->scaled_height, spu->scaled_stride,
-		  spu->image, spu->aimage, spu->width, spu->height, spu->stride);
-#else
-          mp_msg(MSGT_SPUDEC, MSGL_FATAL, "Fatal: no swsscalar gaussian aa supported");
-#endif
 	  break;
 	  case 3:
 	  table_x = calloc(spu->scaled_width, sizeof(scale_pixel));
@@ -1225,10 +1239,6 @@ void spudec_update_palette(void * this, unsigned int *palette)
   spudec_handle_t *spu = this;
   if (spu && palette) {
     memcpy(spu->global_palette, palette, sizeof(spu->global_palette));
-#if 0 // R: OSD stuff removed
-    if(spu->hw_spu)
-      spu->hw_spu->control(VOCTRL_SET_SPU_PALETTE,spu->global_palette);
-#endif
   }
 }
 
@@ -1245,27 +1255,8 @@ void spudec_set_font_factor(void * this, double factor)
 
 /*
 code taken from ffmpeg/libavutil. intreadwrite.h and bswap.h
-
-common.h is copyright (c) 2006 Michael Niedermayer <michaelni@gmx.at>
-bswap.h is copyright (C) 2006 by Michael Niedermayer <michaelni@gmx.at>
-intreadwrite.h does not contain a specific copyright notice.
-
-the code is licensed under LGPL 2 with the following license header
-
-FFmpeg is free software; you can redistribute it and/or
-modify it under the terms of the GNU Lesser General Public
-License as published by the Free Software Foundation; either
-version 2.1 of the License, or (at your option) any later version.
-
-FFmpeg is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-Lesser General Public License for more details.
-
-You should have received a copy of the GNU Lesser General Public
-License along with FFmpeg; if not, write to the Free Software
-Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
- */
+see first page for license information.
+*/
 
 union unaligned_32 { uint32_t l; } __attribute__((packed)) __attribute__((may_alias));
 #define AV_RN32(p) (((const union unaligned_32 *) (p))->l)
@@ -1285,6 +1276,8 @@ static __attribute__((always_inline)) inline uint32_t __attribute__((const)) av_
 
 #endif // AV_HAVE_BIG_ENDIAN
 #endif // AV_RB32
+
+/* end ffmpeg/libavutil code */
 
 static void spudec_parse_extradata(spudec_handle_t *this,
                                    uint8_t *extradata, int extradata_len)
@@ -1414,6 +1407,7 @@ void spudec_free(void *this)
   }
 }
 
+/*
 #if 0 // R: not necessary
 void spudec_set_hw_spu(void *this, const vo_functions_t *hw_spu)
 {
@@ -1424,8 +1418,8 @@ void spudec_set_hw_spu(void *this, const vo_functions_t *hw_spu)
   hw_spu->control(VOCTRL_SET_SPU_PALETTE,spu->global_palette);
 }
 #endif
-
-#define MP_NOPTS_VALUE (-1LL<<63) //both int64_t and double should be able to represent this exactly
+*/
+#define MP_NOPTS_VALUE (INT64_MIN) //both int64_t and double should be able to represent this exactly
 
 /**
  * palette must contain at least 256 32-bit entries, otherwise crashes
@@ -1480,8 +1474,10 @@ void spudec_set_paletted(void *this, const uint8_t *pal_img, int pal_stride,
 }
 
 // R: added to extract data
-void spudec_get_data(void *this, const unsigned char **image, size_t *image_size, unsigned *width, unsigned *height,
-                     unsigned *stride, unsigned *start_pts, unsigned *end_pts)
+// C: updated to add scaling functions.
+void spudec_get_data(void *this, const unsigned char **image, size_t *image_size,
+		     unsigned *width, unsigned *height, unsigned *stride,
+		     unsigned *start_pts, unsigned *end_pts)
 {
   spudec_handle_t *spu = this;
   *image = spu->image;
@@ -1491,4 +1487,28 @@ void spudec_get_data(void *this, const unsigned char **image, size_t *image_size
   *stride = spu->stride;
   *start_pts = spu->start_pts;
   *end_pts = spu->end_pts;
+}
+
+void spudec_get_data_scaled(void *this, const unsigned char **scaled_image, size_t *scaled_image_size,
+			    unsigned *width, unsigned *height, unsigned *stride, unsigned *start_pts,
+			    unsigned *end_pts, unsigned *scaled_width, unsigned *scaled_height,
+			    unsigned *scaled_stride) {
+  
+  spudec_handle_t *spu = this;
+  *scaled_image = spu->scaled_image;
+  *scaled_image_size = spu->scaled_image_size;
+  *width = spu->width;
+  *height = spu->height;
+  *stride = spu->stride;
+  *start_pts = spu->start_pts;
+  *end_pts = spu->end_pts;
+  *scaled_width = spu->scaled_width;
+  *scaled_height = spu->scaled_height;
+  *scaled_stride = spu->scaled_stride;
+}
+
+void spudec_get_frame_size(void *this, unsigned *frame_width, unsigned *frame_height) {
+  spudec_handle_t *spu = this;
+  if (frame_width) *frame_width = spu->orig_frame_width;
+  if (frame_height) *frame_height = spu->orig_frame_height;
 }
