@@ -9,7 +9,9 @@ set(vobsub2srt_sources
   codec.cpp
   codec.hpp
   filter_ocr.cpp
-  filter_ocr.hpp)
+  filter_ocr.hpp
+  version.cpp
+  version.h++)
 
 add_executable(vobsub2srt ${vobsub2srt_sources})
 if(BUILD_STATIC)

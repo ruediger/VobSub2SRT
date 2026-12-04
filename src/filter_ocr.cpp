@@ -42,6 +42,7 @@ extern "C" {
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <regex>
 #include <string>
 #include <vector>
 
@@ -132,19 +133,18 @@ int check_required_filters() {
 
 std::string get_sub_text(AVSubtitle* subtitle, tesseract::TessBaseAPI& tess, int y_threshold,
 			 DumpFormat dump_format, const std::string* filename_base, unsigned* counter_ptr,
-			 const char* file_lang, bool verbose) {
+			 const char* file_lang, bool verbose, bool no_regex) {
   std::string result;
 
-  /* Required filters are validated once at startup by check_required_filters()
-     (called from main). These lookups therefore succeed here; the guard below
-     is only a defensive safety net against a NULL deref. */
+  /* Open required filter contexts. Validated at startup by check_required_filters() called from main. */
   const AVFilter* buffer     = avfilter_get_by_name("buffer");
   const AVFilter* bufsink    = avfilter_get_by_name("buffersink");
   const AVFilter* pad_flt    = avfilter_get_by_name("pad");
   const AVFilter* super2xsai = avfilter_get_by_name("super2xsai");
-  if (!buffer || !bufsink || !pad_flt || !super2xsai)
-    return result; // defensive: already validated at startup, should not happen
 
+  /**
+    * Loop through subpictures until we reach the end
+    */
   for (unsigned i = 0; i < subtitle->num_rects; ++i) {
     AVSubtitleRect* rect = subtitle->rects[i];
 
@@ -229,19 +229,19 @@ std::string get_sub_text(AVSubtitle* subtitle, tesseract::TessBaseAPI& tess, int
        DVD subpicture palettes have four entries: 0=background, 1=pattern
        (main text), 2/3=emphasis. Instead of guessing a per-title luma
        threshold, classify each palette entry as text or background:
-         - transparent entries (alpha == 0) are always background;
-         - index 0 is the background by DVD convention (unless another
-           opaque index is overwhelmingly more frequent, >5x);
-         - the remaining opaque entries are text/emphasis.
+       - transparent entries (alpha == 0) are always background;
+       - index 0 is the background by DVD convention (unless another
+         opaque index is overwhelmingly more frequent, >5x);
+       - the remaining opaque entries are text/emphasis.
        This inverts both light-text-on-dark and dark-text-on-light
        subtitles to black-text-on-white automatically. */
 
-    /* A user-supplied --y-threshold (anything other than the default 16)
+    /* A user-supplied --y-threshold (anything other than the default 64)
        is an explicit override: it forces the legacy absolute-luma cut for
        palette-coded subtitles as well, for titles where the automatic
        classification still misbehaves. */
 
-    const bool y_override = (y_threshold != 16);
+    const bool y_override = (y_threshold != 64);
     bool idx_is_text[4] = {false, false, false, false};
     if (has_palette && !y_override) {
       unsigned long count[4] = {0, 0, 0, 0};
@@ -299,13 +299,14 @@ std::string get_sub_text(AVSubtitle* subtitle, tesseract::TessBaseAPI& tess, int
       }
     }
 
-    /* Pad subtitles with 8px each side, filter image with
-       super2xsai before OCR to clarify text */
+    /* Pad subtitles with 8px each side, filter image with super2xsai before OCR to clarify text
+       Maybe make this a toggle? */
 
     if (verbose) {
       std::cerr << "[DEBUG] input linesize: " << rect->linesize[0] << '\n';
     }
 
+    /* Set up filter graph */
 
     AVFilterGraph* flt_graph = avfilter_graph_alloc();
     if (!flt_graph) {
@@ -394,6 +395,8 @@ std::string get_sub_text(AVSubtitle* subtitle, tesseract::TessBaseAPI& tess, int
       continue;
     }
 
+    /* Send filtered subpicture to output buffer */
+    
     AVFrame* out_image = av_frame_alloc();
     if (!out_image) {
       std::cerr << "Failed to allocate output frame.\n";
@@ -485,6 +488,15 @@ std::string get_sub_text(AVSubtitle* subtitle, tesseract::TessBaseAPI& tess, int
   }
 
   tess.Clear();
+
+  /* Post-OCR cleanup: replace music note glyphs Tesseract can't recognize
+     with '-' since the regex may catch others as well. */
+
+  if (!no_regex) {
+  static const std::regex note_prefix(R"(^\s*(?:\S{0,2}[^A-Za-z\s\[\(]\S{0,2}|[A-Z][a-z])\s+(?=[\[\(]))");
+  result = std::regex_replace(result, note_prefix, "- ");
+  }
+
   return result;
 }
 
@@ -492,7 +504,7 @@ std::vector<sub_text_t> process_subtitles(AVFormatContext* avfctx, int subtitle_
 					  AVCodecContext* spu, const AVStream* stream,
 					  tesseract::TessBaseAPI& tess_api, int y_threshold,
 					  DumpFormat dump_format, const std::string& subname,
-					  const char* tess_lang, bool show, bool verbose) {
+					  const char* tess_lang, bool show, bool verbose, bool no_regex) {
 
 
   // Check for valid packet to read subtitles
@@ -548,7 +560,7 @@ std::vector<sub_text_t> process_subtitles(AVFormatContext* avfctx, int subtitle_
     }
 
     // Process the decoded subtitle with OCR and optionally dump images
-    std::string text = get_sub_text(&subtitle, tess_api, y_threshold, dump_format, &subname, &img_counter, tess_lang, verbose);
+    std::string text = get_sub_text(&subtitle, tess_api, y_threshold, dump_format, &subname, &img_counter, tess_lang, verbose, no_regex);
 
     if (!text.empty()) {
       // Convert string to unique_ptr<char[]>
@@ -558,7 +570,7 @@ std::vector<sub_text_t> process_subtitles(AVFormatContext* avfctx, int subtitle_
       conv_subs.emplace_back(sub_text_t(sub_timing.start_pts_90k, sub_timing.end_pts_90k, std::move(text_ptr)));
 
       if (show) {
-        std::cout << "Subtitle " << sub_counter << ": " << text;
+        std::cerr << "Subtitle " << sub_counter << ": " << text;
 	if (verbose) {
 	  /* If end_pts is UINT64_MAX sentinel here (no explicit end time)
 	     it gets derived from the next subtitle's start in the write-out pass below. */

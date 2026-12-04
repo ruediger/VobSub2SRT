@@ -29,8 +29,18 @@ extern "C" {
 #include <string>
 
 /* container + stream discovery & libav cleanup */
-AVFormatContext* dec_open(const char* subname, const char* ifo_file, int& subtitle_stream_index);
+AVFormatContext* dec_open(const char* subname, const char* ifo_file, int& subtitle_stream_index,
+                          bool dvd = false, const char* dvdtitle = nullptr, long long probe_mb = 200);
 void dec_close(AVFormatContext* &fmt_ctx);
+
+/**
+ * Opens the subtitle file (sub/idx pair or demuxable container),
+ * finds the first subtitle stream, and reports any failure.
+ * Returns a valid AVFormatContext on success, nullptr otherwise. */
+AVFormatContext* open_subtitles(const std::string& subname, const std::string& ifo_file,
+                                int& subtitle_stream_index, bool dvd = false, const char* dvdtitle = nullptr,
+                                long long probe_mb = 200);
+
 unsigned int get_idx_count(AVFormatContext* fmt_ctx);
 std::string get_id(AVFormatContext* fmt_ctx, unsigned int index);
 int set_from_lang(AVFormatContext* fmt_ctx, const char* lang);

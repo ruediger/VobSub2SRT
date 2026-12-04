@@ -110,7 +110,7 @@ execute_process (
 if(EXECUTE_RESULT)
   message(STATUS "dpkg not found: No package generation.")
 else()
-  message(STATUS "Debian architecture: ${CPACK_DEBIAN_PACKAGE_ARCHITECTURE}")
+  message(STATUS "System architecture: ${CPACK_DEBIAN_PACKAGE_ARCHITECTURE}")
   set(CPACK_GENERATOR "DEB")
   set(CPACK_PACKAGE_NAME "${CMAKE_PROJECT_NAME}")
   set(CPACK_PACKAGE_VERSION "${VOBSUB2SRT_VERSION}")

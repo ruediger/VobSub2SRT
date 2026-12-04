@@ -30,7 +30,8 @@
  */
 
 AVFormatContext* dec_open(const char* subname, const char*,
-				int& subtitle_stream_index) {
+			  int& subtitle_stream_index, bool dvd, const char* dvdtitle, long long probe_mb) {
+
   if (!subname || subname[0] == '0') {
     std::cerr << "No filename specified. Exiting.\n";
     return nullptr;
@@ -41,13 +42,48 @@ AVFormatContext* dec_open(const char* subname, const char*,
     return nullptr;
   }
 
+  /* Read probe_mb into a file to find late-starting subtitles. */
+  const long long probesize_bytes = probe_mb * 1024LL * 1024LL;
+  if (dvd) {
+    std::cerr << "Reading " << probe_mb << "MB into the disc to locate all subtitles. Just a moment.\n";
+  }
+
   // Open the subtitle file directly
-  int ret = avformat_open_input(&fmt_ctx, subname, nullptr, nullptr);
+
+  AVDictionary* dict_opts = nullptr;
+  av_dict_set(&dict_opts, "probesize", std::to_string(probesize_bytes).c_str(), 0);
+
+  /*  When --dvd is set, force the dvdvideo demuxer (DVD disc/ISO) and select title 1 by default.
+      Without this, FFmpeg auto-detects a raw DVD as MPEG-TS and never sees the VOB/IFO structure
+      that holds the subtitles. */
+  const AVInputFormat* infmt = nullptr;
+  const char* titleno = nullptr;
+  if (dvd) {
+    infmt = av_find_input_format("dvdvideo");
+    if (!dvdtitle || dvdtitle[0] == '\0') {
+      titleno = "1";
+    } else {
+      titleno = dvdtitle;
+    }
+    if (!infmt) {
+      std::cerr << "This FFmpeg build has no 'dvdvideo' demuxer; cannot use --dvd.\n";
+      av_dict_free(&dict_opts);
+      avformat_free_context(fmt_ctx);
+      return nullptr;
+    }
+    av_dict_set(&dict_opts, "title", titleno, 0);
+  }
+
+  int ret = avformat_open_input(&fmt_ctx, subname, infmt, &dict_opts);
   if (ret < 0) {
-    std::cerr << "Error opening subtitle file: " << subname << ". File not found.\n";
+    std::cerr << "Error opening subtitle file '" << subname << "': "
+              << av_err2str(ret) << "\n";
+    av_dict_free(&dict_opts);
     avformat_free_context(fmt_ctx);
     return nullptr;
   }
+
+  av_dict_free(&dict_opts);
 
   // Find subtitle stream
   for (unsigned i = 0; i < fmt_ctx->nb_streams; ++i) {
@@ -58,16 +94,35 @@ AVFormatContext* dec_open(const char* subname, const char*,
   }
 
   // Probe stream info to get codec details
-avformat_find_stream_info(fmt_ctx, nullptr);
+  avformat_find_stream_info(fmt_ctx, nullptr);
 
-if (subtitle_stream_index < 0 || fmt_ctx->streams[subtitle_stream_index]->codecpar->codec_type !=
-    AVMEDIA_TYPE_SUBTITLE) {
-  std::cerr << "No subtitle stream found in file\n";
-  avformat_close_input(&fmt_ctx);
-  return nullptr;
+ if (subtitle_stream_index < 0 || fmt_ctx->streams[subtitle_stream_index]->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE) {
+   std::cerr << "No subtitle stream found in file\n";
+   avformat_close_input(&fmt_ctx);
+   return nullptr;
  }
 
 return fmt_ctx;
+}
+
+/**
+ * Opens the subtitle file (sub/idx pair or demuxable container),
+ * finds the first subtitle stream, and reports any failure.
+ * Returns a valid AVFormatContext on success, nullptr otherwise */
+AVFormatContext* open_subtitles(const std::string& subname, const std::string& ifo_file,
+                                int& subtitle_stream_index, bool dvd, const char* dvdtitle, long long probe_mb) {
+  // Open the subtitles using FFmpeg. This assumes DVD subtitles (dvdsub/dvd_subtitle codec)
+  subtitle_stream_index = -1;
+  AVFormatContext* avfctx = dec_open(subname.c_str(), ifo_file.empty() ? nullptr : ifo_file.c_str(),
+                                     subtitle_stream_index, dvd, dvdtitle, probe_mb);
+  if (!avfctx || subtitle_stream_index < 0) {
+    if (avfctx) {
+      dec_close(avfctx);
+    }
+    return nullptr;
+  }
+
+  return avfctx;
 }
 
 AVCodecContext* dec_open(AVFormatContext* fmt_ctx, int stream_i, const std::string &ifo_file) {
@@ -107,8 +162,8 @@ void dec_close(AVFormatContext* &fmt_ctx) {
   }
 }
 
-// Get subtitle ID/language for a given index.
-// Returns empty string if not available.
+/** Get subtitle ID/language for a given index.
+    Returns empty string if not available. */
 std::string get_id(AVFormatContext* fmt_ctx, unsigned int index) {
   if (!fmt_ctx || index >= fmt_ctx->nb_streams)
     return "Invalid subtitle index.";
@@ -121,8 +176,8 @@ std::string get_id(AVFormatContext* fmt_ctx, unsigned int index) {
   return "No language identified. May cause unexpected behavior. Try setting --tesseract-lang";
 }
 
-// Set subtitle stream from language code.
-// Returns the stream index on success, -1 if not found.
+/** Set subtitle stream from language code.
+    Returns the stream index on success, -1 if not found. */
 int set_from_lang(AVFormatContext* fmt_ctx, const char* lang) {
   if (!fmt_ctx || !lang) {
     return -1;

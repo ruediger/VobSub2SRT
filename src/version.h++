@@ -20,7 +20,14 @@
 
 #ifndef _VERSION_H_
 #define _VERSION_H_
-#define _VOBSUB2SRT_VERSION_ "2.0.0-rc6"
-#define _VOBSUB2SRT_CODENAME_ "(An Inch An Hour)"
-#endif
 
+#include <string>
+
+#define _VOBSUB2SRT_VERSION_ "2.0.0-rc7"
+
+// Display Tesseract/FFmpeg version info and relevant environment status.
+// tess_user_dir is the value of --tesseract-data (empty if unset).
+// Returns 0 on success, non-zero if Tesseract could not be initialized.
+int version_info(const std::string& tess_user_dir);
+
+#endif

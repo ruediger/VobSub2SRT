@@ -60,9 +60,9 @@ struct sub_text_t {
  * (required for Tesseract OCR accuracy).
  */
 std::string get_sub_text(AVSubtitle* subtitle, tesseract::TessBaseAPI& tess,
-			      int y_threshold, DumpFormat dump_format = DumpFormat::NONE,
-			      const std::string* filename_base = nullptr, unsigned* counter_ptr = nullptr,
-			      const char* file_lang = nullptr, bool verbose = false);
+			 int y_threshold, DumpFormat dump_format = DumpFormat::NONE,
+			 const std::string* filename_base = nullptr, unsigned* counter_ptr = nullptr,
+			 const char* file_lang = nullptr, bool verbose = false, bool no_regex = false);
 
 /**
  * Check that all libavfilter filters required (buffer/buffersink/pad/super2xsai)
@@ -78,7 +78,7 @@ int check_required_filters();
  * order.
  */
 std::vector<sub_text_t> process_subtitles(AVFormatContext* avfctx, int subtitle_stream_index,
-                                                 AVCodecContext* spu, const AVStream* stream,
-                                                 tesseract::TessBaseAPI& tess_api, int y_threshold,
-                                                 DumpFormat dump_format, const std::string& subname,
-                                                 const char* tess_lang, bool show, bool verbose);
+					  AVCodecContext* spu, const AVStream* stream,
+					  tesseract::TessBaseAPI& tess_api, int y_threshold,
+					  DumpFormat dump_format, const std::string& subname,
+					  const char* tess_lang, bool show, bool verbose, bool no_regex);
