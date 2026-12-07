@@ -1,0 +1,21 @@
+- Chris Ogloff <chris.ogloff@gmail.com> Mar. 2026: added memory safety,
+  modern Tesseract calls, validated with Valgrind, separated MPlayer verbosity
+  from displaying realtime subtitle decoding, ensured compatibility across Linux distributions.
+  Apr. 2026: Scaling code implemented (though it needs preprocessing).
+  Jun. 2026: PNG writing implemented.
+  Oct. 2026: Overhauled with FFmpeg format handling and decoding
+- Ethan Dye <mrtops03@gmail.com> https://github.com/ecdye/VobSub2SRT
+  Image inversion code, resulting in cleaner and quicker output.
+- Armin Häberling <armin.aha@gmail.com> wrote a patch to fix an issue with
+  multiple instances of the same subtitle in result file (21af426)
+- James Harris <jimmy@jamesharris.org> wrote the formula for Homebrew (54f311d6)
+- Leo Koppelkamm reported and fixed issue #5 and problems with long filenames
+  (b903074c, 36ec8da, d3602d6)
+- Till Korten <webmaster@korten-privat.de> wrote the ebuild script (#13)
+- Andreasf fixed missing libavutil include path (3a175eb, #15)
+- Michal Gawlik fixed the overlapping issue (5b2ccabc55f, #29, #32)
+- "bit" made sure no trailing whitespace are written to the SRT (3a59dc278abc2, #38)
+- Baudouin Raoult for various fixes (028f742, #44, b722a03, #42, 7293ac2, #40)
+- Justyn Butler added the y-threshold support (f873761, #43)
+- James Laird-Wah added min-width/height support and fixed other issues (41c6844, #48, #46)
+- Filirom1 fixed a minor issue (4ed58c2, #49)

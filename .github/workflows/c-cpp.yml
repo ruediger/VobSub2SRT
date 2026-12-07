@@ -1,0 +1,30 @@
+name: C/C++ CI
+
+on:
+  push:
+    branches: [ "master" ]
+  pull_request:
+    branches: [ "master" ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v6
+    - name: update-apt
+      run: sudo apt update
+    - name: install-deps
+      run: sudo apt install libavcodec-dev libavfilter-dev libavformat-dev libavutil-dev libpng-dev libtesseract-dev tesseract-ocr-eng libtiff5-dev g++ cmake pkg-config -y
+    - name: configure
+      run: ./configure
+    - name: make
+      run: make
+    - name: make install
+      run: sudo make install
+    - name: vobsub2srt-runtest
+      run: vobsub2srt --help

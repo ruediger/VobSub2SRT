@@ -6,3 +6,8 @@ test/
 /version
 /TAGS
 *DS_Store
+valgrind.log
+*.srt
+*.sub
+*.idx
+*.ifo

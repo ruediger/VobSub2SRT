@@ -1,61 +1,120 @@
-.TH vobsub2srt 1 "17 June 2013"
+.TH vobsub2srt 2.0.0-rc6 "29 Nov 2026"
 .SH NAME
-vobsub2srt \- converts vobsub (.idx/.sub) into .srt subtitles
+vobsub2srt \- Converts DVD bitmap subtitles (.idx/.sub or directly from a FFmpeg-compatible file) into .srt subtitles using Tesseract OCR and libavcodec et. al.
 .SH SYNOPSIS
 \fBvobsub2srt\fR [\fIOPTION\fR] \fIFILENAME\fR
 .SH DESCRIPTION
 .PP
-vobsub2srt converts subtitles in vobsub (.idx/.sub) format into the .srt format.  VobSub subtitles contain images and srt is a text format.  OCR is used to extract the text from the subtitles.  vobsub2srt uses tesseract for OCR and is based on code from the MPlayer project.
+vobsub2srt converts subtitles in dvd_subtitle/vobsub (.idx/.sub) format into the .srt format.  VobSub subtitles contain images and srt is a text format.
+OCR is used to extract the text from the subtitles.  vobsub2srt uses tesseract for OCR and uses FFmpeg libraries to demultiplex, decode and filter.
+
+
+
 .SH OPTIONS
 .TP
 \fIFILENAME\fR
-File name of the subtitles \fBWITHOUT\fR the .idx or .sub extension. The .srt subtitles are written to a file called \fIFILENAME\fR.srt.
+File name of the subtitles, either the .idx file with or without the file extension, or a container (VOB, MP4, MKV, etc) with DVD subtitles. The .srt subtitles are written to a file called \fIFILENAME.LANG\fR.srt.
 .TP
-\fB\-\-dump\-images\fR
-Dump the subtitles as images (format \fIFILENAME\fR-\fINUMBER\fR.pgm in PGM format).
+\fB\-\-output, \-o\fR
+Output subtitles to specified filename.
+.TP
+\fB\-\-raw\-output\fR
+Output raw SRT to stdout. Skips writing the .srt file.
+.TP
+\fB\-\-show\fR, \fB\-s\fR
+Print text output to terminal (to stdout).
+.TP
+\fB\-\-dump\-pgm\fR
+Extract the subtitles as NetPBM PGM images (format \fIFILENAME.LANG\fR-\fINUMBER\fR.pgm in PGM format). (Obsolete)
+.TP
+\fB\-\-dump\-png\fR
+Extract the subtitles to sequential PNG files.
+.TP
+\fB\-\-force\fR, \fB\-f\fR
+Force overwrite of SRT files and image dumps.
 .TP
 \fB\-\-verbose\fR
-Print more information about the file (e.g. subtitle languages)
+Print verbose information about the subtitle decoding process (to stderr).
 .TP
-\fB\-\-lang\fR \fIlanguage\fR
-Select the language of the subtitle (two letter ISO 639-1 code e.g. en for English or de for German).  Use \fI--langlist\fR to see the languages in the subtitle file.
+\fB\-\-version\fR
+Shows version information about FFmpeg and Tesseract, and prints relevant Tesseract environment variables.
+.TP
+\fB\-\-ifo\fR \fIifo-file\fR
+Use a specific IFO file for the palette (useful when no OCR happens or looks wrong).
+.TP
+\fB\-\-lang\fR \fIlanguage\fR, \fB\-l\fR \fIlanguage\fR
+Select the language of the subtitle (two-letter ISO 639-1 code, e.g. en for English or de for German, or three-letter ISO 639-3 code).
+Use \fI--langlist\fR to see the languages in the subtitle file.
 .TP
 \fB\-\-langlist\fR
 List languages and exit.
 .TP
-\fB\-\-index\fR \fIindex\fR
-The index of the subtitle to convert.  Use this instead \fI--lang\fR if there are several streams with the same language.  Combining \fI--lang\fR and \fI--index\fR does not work!
+\fB\-\-index\fR \fIindex\fR, \fB\-i\fR \fIindex\fR
+The index of the subtitle to convert.  Use this instead \fI--lang\fR if there are several streams with the same language.
+Combining \fI--lang\fR and \fI--index\fR does not work. Usage of \fI--index\fR combined with \fI--tesseract-lang\fR, e.g. \fI--index 3 --tesseract-lang spa\fR is more reliable.
 .TP
-\fB\-\-ifo\fR \fIifo-file\fR
-To use a specific IFO file. Default: \fIFILENAME\fR.IFO is tried. IFO file is optional!
+\fB\-\-no\-regex\fR, \fB\-x\fR
+Disables attempts to filter musical notes that are misrecognized by Tesseract in case of interference with actual dialogue.
 .TP
+\fB\-\-dvd\fR, \fB\-d\fR
+When running VobSub2SRT pointed at a DVD or DVD image, forcing the dvdvideo demuxer, otherwise libav chooses the MPEG demuxer. Requires combining with --output <filename> at the moment when running against a block device (e.g. \fIvobsub2srt -d /dev/sr0 -o subs.srt\fR), and may require selecting the correct title with \fI--title <num>\fR.
+.TP
+\fB\-\-title\fR <num>, \fB\-t\fR <num>
+Override the default DVD title selection in case it is incorrect. Only applies when using the \fI--dvd\fR switch.
+.TP
+\fB\-\-probesize\fR <num>, \fB\-p\fR <num>
+Set the seek length for DVDs in case of subtitles that start past the beginning of a stream, in megabytes. Default is set to 200.
 \fB\-\-tesseract-lang\fR \fIlanguage\fR
-Set the language to be used by tesseract.  This is auto detected and normally does not has to be changed.  If however you need special language settings (e.g., deu-frak, chi_sim, chi_tra) use this option.
+Set the language to be used by Tesseract.  This is auto detected and normally does not need to be changed.
+If however you need special language settings (e.g., deu-frak, chi_sim, chi_tra), or to recognize multiple languages in one set of subtitles, add them together as such: spa+eng.
 .TP
 \fB\-\-tesseract-data\fR \fIpath\fR
-Set path to tesseract-data.
+Set path to Tesseract data. (e.g. where your Tesseract \fItraineddata\fR files are, otherwise auto-detect).
 .TP
-\fB\-\-blacklist\fR \fIblacklist\fR
-Blacklist characters for OCR (e.g. |\\/`_~<>)
+\fB\-\-blacklist\fR \fIblacklist\fR, \fB\-b\fR \fIblacklist\fR
+Blacklist characters for OCR (e.g. |\\/`_~<>). Default set to |\\/.
+Use --blacklist "" to disable the default blacklist at the cost of some accuracy.
 .TP
-\fB\-\-y-threshold\fR \fIthreshold\fR
-Y (luminance) threshold below which colors treated as black (Default: 0).
+\fB\-\-y-threshold\fR \fIthreshold\fR, \fB\-y\fR \fIthreshold\fR
+Y (luminance) threshold below which colors treated as black (Default: 64).
 .TP
 \fB\-\-min-width\fR \fIwidth\fR
-Minimum width in pixels to consider a subpicture for OCR (Default: 9).
+Minimum width in pixels to consider a subpicture for OCR (Default: 8).
 .TP
 \fB\-\-min-height\fR \fIheight\fR
-Minimum height in pixels to consider a subpicture for OCR (Default: 1).
+Minimum height in pixels to consider a subpicture for OCR (Default: 8).
+.TP
+
+
 .SH EXAMPLES
 .nf
-  $ \fBvobsub2srt \-\-lang en foobar\fR
+  $ \fBvobsub2srt \-\-show foobar.mkv\fR; $ \fBvobsub2srt \-\-show foobar.idx\fR
 .fi
-Converts the English language subtitles from the VobSub files \fIfoobar.idx\fR/\fIfoobar.sub\fR to srt subtitles in \fIfoobar.srt\fR.
+Prints the subtitles as they are passed through OCR.\fR
 .nf
-  $ \fBvobsub2srt \-\-lang zh \-\-tesseract-lang chi_sim foobar\fR
+  $ \fBvobsub2srt \-l en foobar.mkv\fR
+.fi
+Converts the English language subtitles from the media (VOB, MP4, MKV etc) or VobSub files \fIfoobar.idx\fR/\fIfoobar.sub\fR to srt subtitles in \fIfoobar.srt\fR.
+.nf
+  $ \fBvobsub2srt \-l zh \-\-tesseract-lang chi_sim foobar\fR
 .fi
 Converts the chinese language subtitles using simplified chinese (chi_sim) characters.
+.nf
+  $ \fBvobsub2srt \-\-tesseract-lang deu+eng foobar\fR
+.fi
+Converts subtitles that have both German and English dialogue in them.
+.nf
+  $ \fBvobsub2srt \-\-dump-png foobar.mkv\fR
+.fi
+Extracts individual subtitles to PNG files. Useful to compare to the SRT output.
+
+
 .SH HOMEPAGE
-For more information see \fIhttp://github.com/ruediger/VobSub2SRT\fR
-.SH AUTHOR
-R\[:u]diger Sonderfeld <\fIruediger -AT- c-plusplus -DOT- de\fR>
+For more information see \fIhttps://github.com/csingleplus/VobSub2SRT\fR.
+
+Original VobSub2SRT code available at \fIhttps://github.com/ruediger/VobSub2SRT\fR.
+
+.SH AUTHORS
+2010-2016 R\[:u]diger Sonderfeld <\fIruediger -AT- c-plusplus -DOT- de\fR>
+
+2026 Christopher Ogloff <\fIchris.ogloff@gmail.com\fR> \fIhttps://github.com/csingleplus\fR

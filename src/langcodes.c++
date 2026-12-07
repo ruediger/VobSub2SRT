@@ -2,6 +2,7 @@
  *  This file is part of vobsub2srt
  *
  *  Copyright (C) 2010-2016 Rüdiger Sonderfeld <ruediger@c-plusplus.de>
+ *  Copyright (C) 2026 Christopher Ogloff <chris.ogloff@gmail.com> (small fix to allow pure ISO-639-3 to work and ISO-639-2/B conversion.)
  *
  *  This program is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -400,6 +401,25 @@ static char const *const iso639_3[] = {
   "zul" };
 static char const *const *const iso639_3_end = iso639_3 + sizeof(iso639_3)/sizeof(iso639_3[0]);
 
+  /* ISO 639-2/B codes that differ from their ISO-639-3 equivalents. All other
+     639-2/B codes are identical to their 639-3 form, so they need no entry here. */
+static char const *const iso639_2_diff[] = {
+  "arm",  // Armenian       -> hye
+  "chi",  // Chinese        -> zho
+  "fre",  // French         -> fra
+  "ger",  // German         -> deu
+  "hbs",  // Serbo-Croatian -> srp
+  "rum"   // Romanian       -> ron
+};
+static char const *const iso639_2_diff_map[] = {
+  "hye",
+  "zho",
+  "fra",
+  "deu",
+  "srp",
+  "ron"
+};
+
 static bool compare(char const *lhs, char const *rhs) {
   return std::strcmp(lhs, rhs) < 0;
 }
@@ -407,12 +427,25 @@ static bool compare(char const *lhs, char const *rhs) {
 }
 
 char const *iso639_1_to_639_3(char const *lang) {
-  assert(sizeof(iso639_1) == sizeof(iso639_3)); 
-  char const *const * i = std::lower_bound(iso639_1, iso639_1_end, lang, compare); // binary search
-  if(i == iso639_1_end) {
-    return 0x0;
+  // For 2-character ISO-639-1 codes, perform lookup.
+  assert(sizeof(iso639_1) == sizeof(iso639_3));  // Ensure ISO-639-1 table matches 639-3 in size.
+  char const *const * i = std::lower_bound(iso639_1, iso639_1_end, lang, compare);  // Binary search
+  if(i == iso639_1_end || std::strcmp(*i, lang) != 0) {  // If ISO639-1 not found, return null
+    return nullptr;
   }
   else {
     return iso639_3[i - iso639_1];
   }
+}
+
+char const *iso639_2_to_639_3(char const *lang) {
+  /* Most ISO-639-2/B codes are identical to their ISO-639-3 form, so only the
+     few that differ need a lookup. Returns nullptr if no mapping is needed. */
+  static char const *const *const iso639_2_diff_end =
+    iso639_2_diff + sizeof(iso639_2_diff)/sizeof(iso639_2_diff[0]);
+  char const *const * i = std::lower_bound(iso639_2_diff, iso639_2_diff_end, lang, compare);
+  if(i == iso639_2_diff_end || std::strcmp(*i, lang) != 0) {
+    return nullptr;
+  }
+  return iso639_2_diff_map[i - iso639_2_diff];
 }
